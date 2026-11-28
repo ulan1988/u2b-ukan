@@ -1,5 +1,5 @@
 import type { z } from 'zod'
-import { docNumber, prodOrderNumber, today } from '../lib/num'
+import { docNumber, prodOrderNumber, today, toYMD, astanaDM_HM } from '../lib/num'
 import * as repo from '../repositories/order.repo'
 import * as userRepo from '../repositories/user.repo'
 import * as refsRepo from '../repositories/refs.repo'
@@ -1290,17 +1290,15 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   const noteOf = (o: any) => { const c = String(o.comment || '').trim(); return c && c !== AUTO_NOTE ? c : undefined }
 
   const slug = (t: string) => { let h = 7; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return 'c' + Math.abs(h).toString(36) }
-  const hhmm = (d: any) => { const x = new Date(d), p = (v: number) => String(v).padStart(2, '0')
-    return p(x.getDate()) + '.' + p(x.getMonth() + 1) + ' ' + p(x.getHours()) + ':' + p(x.getMinutes()) }
+  // Время карточки — по Астане, а не по часам сервера (lib/num.astanaDM_HM).
+  const hhmm = (d: any) => astanaDM_HM(d)
   const item = (p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', q: Number(p.qty),
     u: (p.unit && p.unit !== 'шт') ? p.unit : undefined, done: p.status === 'Доставлено' || undefined,
     wait: p.waitReason || undefined })
 
   // Локальный день (не UTC-срез) — им отбираем «доставлено сегодня» в последнюю колонку.
   const nowDay = today()
-  const dayOf = (d: any) => { if (!d) return ''
-    const x = new Date(d), p = (v: number) => String(v).padStart(2, '0')
-    return x.getFullYear() + '-' + p(x.getMonth() + 1) + '-' + p(x.getDate()) }
+  const dayOf = (d: any) => (d ? toYMD(d) : '')   // день по Астане
 
   // ПРЯМОЙ ЗАКАЗ = ДВЕ КАРТОЧКИ, НА ДОСКЕ ПОКАЗЫВАЕМ ПОСЛЕДНЮЮ (правило 21.11.2026).
   // ЗКП (мать, закуп у поставщика) после прихода рождает ПРД (продажа клиенту) с теми же
