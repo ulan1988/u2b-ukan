@@ -25,6 +25,7 @@ import { cursorHere } from '@/lib/smartCursor'
 import ProductionWorkbench from '@/components/portals/ProductionWorkbench'
 import SpecProjectWorkbench from '@/components/portals/SpecProjectWorkbench'
 import ContragentPicker from '@/components/ContragentPicker'
+import IncomingCall from '@/components/portals/IncomingCall'
 
 const PRIMARY = '#d4613a', BG = '#f1efec'
 type Tab = 'production' | 'spec' | 'sheets' | 'produce' | 'out' | 'new' | 'finance' | 'shift' | 'profit' | 'docs'
@@ -50,12 +51,14 @@ const fmtTime = (d?: string | null) => { const x = _utc(d); return x ? x.toLocal
 const todayYMD = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const ddmm = (ymd: string) => { const [y, m, d] = (ymd || '').split('-'); return d && m ? `${d}.${m}` : ymd }
 
-export default function BranchPortal({ user }: { user: { id: string; name: string; orgId: string; slug?: string } }) {
+// viewAs — кабинет открыт админом «от имени» филиала: звонок о новых заказах ему не показываем (не мешаем просмотру).
+export default function BranchPortal({ user, viewAs }: { user: { id: string; name: string; orgId: string; slug?: string }; viewAs?: boolean }) {
   const [orders, setOrders] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [tab, setTab] = useState<Tab>('produce')   // по умолчанию — Стол мастера (Производство)
   const [toast, setToast] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
+  const [handling, setHandling] = useState<string | null>(null)   // карточка, открытая по звонку «Принять»
   const [detailTab, setDetailTab] = useState<'positions' | 'history' | 'chat'>('positions')
   const [details, setDetails] = useState<Record<string, any>>({})
   const [editQty, setEditQty] = useState<Record<string, string>>({}); const [addCatalogFor, setAddCatalogFor] = useState<string | null>(null)
@@ -124,7 +127,9 @@ export default function BranchPortal({ user }: { user: { id: string; name: strin
   // заказа мастера (showDirect) или открыта шторка — иначе перезагрузка списка сбрасывает ввод.
   const pausedRef = useRef(false); pausedRef.current = addCatalogFor !== null || Object.keys(editQty).length > 0 || (selected !== null && detailTab === 'chat') || showDirect || showStock || drawerId !== null || showSpecBuilder || carveFor !== null
   useLiveData(() => { if (!pausedRef.current) load() }, [])
-  useEffect(() => { setSelected(null); setDetailTab('positions') }, [tab])
+  // focusRef — карточка, которую открыть после смены вкладки (звонок «Принять»): иначе эта же смена вкладки сбросила бы выбор.
+  const focusRef = useRef<string | null>(null)
+  useEffect(() => { const f = focusRef.current; focusRef.current = null; setSelected(f); setDetailTab('positions') }, [tab])
 
   // Спец-проекты мастера (очередь) — грузим при заходе на вкладку.
   const loadSpec = useCallback(async () => { setSpecProjects(await listSpecProjects(user.orgId)) }, [user.orgId])
@@ -214,6 +219,34 @@ export default function BranchPortal({ user }: { user: { id: string; name: strin
   const incoming = orders.filter(o => ['incoming', 'reception'].includes(o.screen) && !o.isCancelled && !isProd(o) && !isZK(o))
   // Для филиала входящее = заказы на производство: объединяем в одну вкладку (без дубля «Входящие»).
   const prodQueue = [...production, ...incoming].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  // 📞 ЗВОНОК О НОВОМ ЗАКАЗЕ (правило владельца 28.11.2026): все ещё не принятые карточки «Заказов на производство»,
+  // по порядку прихода. Пока они есть — кабинет закрыт экраном-звонком (IncomingCall). «Принять» открывает карточку
+  // с подсвеченной кнопкой «✓ Принял»; мастер жмёт её сам. Закрыл карточку, не приняв, — звонок возвращается.
+  // Звонок — только на карточки, пришедшие ПОСЛЕ запуска звонков (28.11.2026): старые непринятые остаются во вкладке
+  // «Заказы на производство» как были, но кабинет не блокируют.
+  const CALL_SINCE = Date.parse('2026-11-28T00:00:00+05:00')
+  const callQueue = prodQueue.filter(o => (production.includes(o) || o.status !== 'Принято филиалом') && Date.parse(o.createdAt || '') >= CALL_SINCE)
+    .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+  const handlingOpen = !!handling && selected === handling && callQueue.some(o => o.id === handling)
+  const showCall = !viewAs && !loading && callQueue.length > 0 && !handlingOpen
+  function focusCall(id: string) {
+    setHandling(id)
+    if (tab !== 'production') { focusRef.current = id; setTab('production') } else { setSelected(id); setDetailTab('positions') }
+    if (!details[id]) getCard(id).then((c: any) => { if (c) setDetails(prev => ({ ...prev, [id]: c })) })
+    setTimeout(() => { try { document.querySelector(`[data-card-id="${id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch {} }, 250)
+  }
+  // Пришли из push-звонка (?call=id) — сразу открыть эту карточку, ссылку очистить.
+  const callParamDone = useRef(false)
+  useEffect(() => {
+    if (loading || callParamDone.current || !orders.length) return
+    callParamDone.current = true
+    try {
+      const u = new URL(window.location.href); const id = u.searchParams.get('call')
+      if (!id) return
+      u.searchParams.delete('call'); window.history.replaceState(null, '', u.pathname + (u.search || ''))
+      if (callQueue.some(o => o.id === id)) focusCall(id)
+    } catch {}
+  }, [loading, orders.length]) // eslint-disable-line react-hooks/exhaustive-deps
   // Исходящие филиала — только НЕ плечо-производство (leg 1). Полностью отправленная карточка (все
   // позиции → логисту, leg=2, screen=outgoing) сюда попадает; частично-отправленная — ещё в «Производстве».
   const outgoing = orders.filter(o => ['outgoing', 'accounting', 'bookkeeping'].includes(o.screen) && !o.isCancelled && !isProd(o))
@@ -371,7 +404,7 @@ export default function BranchPortal({ user }: { user: { id: string; name: strin
     const positions = d?.positions || o.positions || []; const hist = d?.history || []; const chat = d?.messages
     const canEdit = !o.isCancelled && o.status !== 'Доставлено' && o.status !== 'Архив'
     return (
-      <div style={{ background: '#fff', borderRadius: 14, marginBottom: 10, boxShadow: '0 0 0 1.5px #e6e2dc', overflow: 'hidden' }}>
+      <div data-card-id={o.id} style={{ background: '#fff', borderRadius: 14, marginBottom: 10, boxShadow: handling === o.id ? '0 0 0 3px #2e8a5e' : '0 0 0 1.5px #e6e2dc', overflow: 'hidden' }}>
         <div style={{ padding: '14px 16px', cursor: 'pointer' }} onClick={() => openOrder(o.id)}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: 14, color: PRIMARY }}>{o.id}</span><StatusBadge status={o.status} /></div>
@@ -385,10 +418,10 @@ export default function BranchPortal({ user }: { user: { id: string; name: strin
             {showActions && (
               <div style={{ padding: '12px 16px', background: '#f8f6f3', borderBottom: '1px solid #f1efec', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 {prodFlow ? (
-                  <button onClick={() => act(o.id, 'produceAccept', '✓ Принял — на столе мастера')} style={{ flex: 1, padding: '10px', borderRadius: 8, border: 'none', background: '#7a3aaa', color: '#fff', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>✓ Принял</button>
+                  <button data-accept={o.id} onClick={() => act(o.id, 'produceAccept', '✓ Принял — на столе мастера')} style={{ ...(handling === o.id ? { animation: 'callPulse 1.5s infinite' } : {}), flex: 1, padding: '10px', borderRadius: 8, border: 'none', background: '#7a3aaa', color: '#fff', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>✓ Принял</button>
                 ) : (
                   <>
-                    {o.status !== 'Принято филиалом' && <button onClick={() => act(o.id, 'branchAccept', '✓ Принято — передайте логисту')} style={{ flex: 1, padding: '10px', borderRadius: 8, border: '1.5px solid #b8e0c8', background: '#e8f5ee', color: '#2e8a5e', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>✓ Принял</button>}
+                    {o.status !== 'Принято филиалом' && <button data-accept={o.id} onClick={() => act(o.id, 'branchAccept', '✓ Принято — передайте логисту')} style={{ ...(handling === o.id ? { animation: 'callPulse 1.5s infinite' } : {}), flex: 1, padding: '10px', borderRadius: 8, border: '1.5px solid #b8e0c8', background: '#e8f5ee', color: '#2e8a5e', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>✓ Принял</button>}
                     {o.status === 'Принято филиалом' && <button onClick={() => act(o.id, 'branchForward', '✓ Передано логисту')} style={{ flex: 1, padding: '10px', borderRadius: 8, border: 'none', background: PRIMARY, color: '#fff', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>К логисту →</button>}
                   </>
                 )}
@@ -433,6 +466,10 @@ export default function BranchPortal({ user }: { user: { id: string; name: strin
 
   return (
     <div className="branch-shell" style={{ minHeight: '100vh', background: BG, fontFamily: "'Golos Text', system-ui, sans-serif" }}>
+      <style>{`@keyframes callPulse{0%{box-shadow:0 0 0 0 rgba(46,138,94,.6)}70%{box-shadow:0 0 0 14px rgba(46,138,94,0)}100%{box-shadow:0 0 0 0 rgba(46,138,94,0)}}`}</style>
+      {showCall && (() => { const c = callQueue[0]; return (
+        <IncomingCall key={c.id} order={c} index={1} total={callQueue.length} client={custName(c) || c.fromName || 'Заказчик'} time={fmtCreated(c.createdAt)} onAccept={() => focusCall(c.id)} />
+      ) })()}
       {toast && <div style={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', background: '#211f1c', color: '#fff', padding: '10px 22px', borderRadius: 10, fontSize: 14, fontWeight: 500, zIndex: 9999, whiteSpace: 'nowrap' }}>{toast}</div>}
       {addCatalogFor && <StoreCatalog orgId={user.orgId} onPick={items => addToOrder(addCatalogFor, items)} onClose={() => setAddCatalogFor(null)} />}
       {/* ИНКАССАЦИЯ Нипы → QR-счёт головного */}

@@ -238,6 +238,8 @@ export async function createOrder(i: z.infer<typeof createOrderSchema>, actor?: 
   if (i.source === 'cabinet' || i.source === 'external') {
     try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(orgId, `🆕 Новая заявка ${id} от ${fromName || 'клиента'}`, id) } catch {}
   }
+  // 📞 Новый заказ касается кабинета производителя (Нипа) — «звонок» в его кабинет (branchCall.service).
+  try { const { ringBranchForCard } = await import('./branchCall.service'); await ringBranchForCard(id) } catch (e) { console.error('ring', id, e) }
   return { id }
 }
 
@@ -737,6 +739,7 @@ export async function updatePositionDetail(cardId: string, posId: string, patch:
   if (patch.costPrice !== undefined) set.costPrice = String(Number(patch.costPrice) || 0)
   if (patch.transit !== undefined) set.transit = !!patch.transit
   if (patch.widthCm !== undefined) set.widthCm = patch.widthCm != null && patch.widthCm !== '' ? String(patch.widthCm) : null
+  const ringAfter = !!patch.supplierId   // поставщиком строки поставили кого-то — если это кабинет производителя, позвоним
   if (patch.supplierId !== undefined) { set.supplierId = patch.supplierId || null; set.leg = await legForSupplier(patch.supplierId || null); if (patch.supplierId && await repo.supplierIsTransit(patch.supplierId)) set.transit = true }   // сквозной поставщик (Базар Нипа) → авто-сквозная
   if (patch.respUserId !== undefined) set.respUserId = patch.respUserId || null
   if (patch.status !== undefined) set.status = patch.status
@@ -762,6 +765,7 @@ export async function updatePositionDetail(cardId: string, posId: string, patch:
     detail = `Товар: «${oldName}» → «${newName}»${posted ? ' · ⚠ накладная уже проведена — в ней остался прежний товар' : ''}`
   }
   await repo.insertHistory({ cardId, action: 'updatePosDetail', detail, userName: actor?.name || 'Система' })
+  if (ringAfter && patch.supplierId !== old?.supplierId) { try { const { ringBranchForCard } = await import('./branchCall.service'); await ringBranchForCard(cardId) } catch (e) { console.error('ring', cardId, e) } }
   // Оповещение об изменении: кол-во / цена / наименование (в чат + логисту).
   const nm = old?.name1c || old?.oral || 'позиция'
   const ch: string[] = []

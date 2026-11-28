@@ -17,7 +17,8 @@ function ensure(): boolean {
   return true
 }
 
-export interface PushPayload { title: string; body: string; url?: string; cardId?: string; count?: number }
+// call — «звонок» о новом заказе (sw.js: висит до нажатия, длинная вибрация, кнопки «Принять / Открыть»).
+export interface PushPayload { title: string; body: string; url?: string; cardId?: string; count?: number; call?: boolean }
 
 // Разослать пуш всем подпискам указанных пользователей.
 export async function sendPushToUsers(userIds: string[], payload: PushPayload) {

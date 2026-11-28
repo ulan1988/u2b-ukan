@@ -15,11 +15,11 @@ export async function generateMetadata({ params }: { params: { slug: string } })
 
 // Кабинет филиала. Вид зависит от организации: производитель (`producer_seller`) получает стол
 // мастера (заказы/производство/листы), магазин-продавец (`seller`) — кассу продавца.
-async function portalFor(user: { id: string; name: string; orgId: string; slug?: string | null }) {
+async function portalFor(user: { id: string; name: string; orgId: string; slug?: string | null }, viewAs = false) {
   const org = await orgById(user.orgId)
   const u = { id: user.id, name: user.name, orgId: user.orgId, slug: user.slug ?? undefined }
   if (org?.kind === 'seller') return <SellerPortal user={u} orgName={org.name} />
-  return <BranchPortal user={u} />
+  return <BranchPortal user={u} viewAs={viewAs} />
 }
 
 export default async function BranchPage({ params }: { params: { slug: string } }) {
@@ -31,7 +31,8 @@ export default async function BranchPage({ params }: { params: { slug: string } 
   if (session.role === 'branch') return await portalFor(session as any)
   if (isAdmin) {
     const target = await userBySlug(params.slug)
-    if (target) return await portalFor(target)
+    // Свой кабинет (у Нипы вход под ролью admin) — звонок есть; чужой, открытый админом «от имени», — без звонка.
+    if (target) return await portalFor(target, (target as any).id !== (session as any).id)
   }
   redirect('/admin')
 }

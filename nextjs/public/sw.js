@@ -1,7 +1,7 @@
 // Service worker для установки PWA (offline-first не нужен — приложение online).
 // Наличие SW + manifest даёт кнопку «Установить». Кеш НЕ держим и при активации
 // сносим любой старый кеш (от прежних версий) — чтобы клиент всегда получал свежий код.
-const SW_VERSION = 'u2b-2026-08-08-push'
+const SW_VERSION = 'u2b-2026-11-28-call'
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', e => e.waitUntil((async () => {
   try { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))) } catch {}
@@ -23,6 +23,14 @@ self.addEventListener('push', e => {
     tag: d.cardId || 'u2b',
     renotify: true,
     data: { url: d.url || '/' },
+  }
+  // 📞 «Звонок» о новом заказе в кабинет производителя: висит, пока не нажмут, длинная вибрация как у вызова,
+  // кнопки «Принять / Открыть» (обе открывают кабинет на этой карточке — «✓ Принял» мастер жмёт сам).
+  if (d.call) {
+    options.requireInteraction = true
+    options.vibrate = [700, 300, 700, 300, 700, 300, 700, 300, 700]
+    options.tag = 'call-' + (d.cardId || 'u2b')
+    options.actions = [{ action: 'accept', title: '✓ Принять' }, { action: 'open', title: 'Открыть' }]
   }
   e.waitUntil((async () => {
     await self.registration.showNotification(title, options)
