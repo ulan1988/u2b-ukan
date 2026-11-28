@@ -14,6 +14,7 @@ import { matchWords } from '@/lib/search'
 import { useLiveData } from '@/lib/live'
 import LogistStock from './LogistStock'
 import LogistShift from './LogistShift'
+import LogistHistory from './LogistHistory'
 import InstallApp from './InstallApp'
 import type { Session } from '@/lib/auth'
 
@@ -80,7 +81,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const [q, setQ] = useState('')
   const [sel, setSel] = useState(0)
   const [drag, setDrag] = useState('')
-  const [tab, setTab] = useState<'board' | 'stock' | 'shift'>('board')
+  const [tab, setTab] = useState<'board' | 'stock' | 'shift' | 'history'>('board')
   const [menu, setMenu] = useState(false)
   const [busy, setBusy] = useState(false)
   // ⏸ ОТЛОЖЕНО (правило владельца 26.11.2026): отмеченная позиция не проводится и остаётся в колонке.
@@ -234,16 +235,18 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
             <div className="who">Доска логиста<small>{busy ? 'сохраняю…' : ro ? 'просмотр · все логисты, ничего не проводится' : 'режим логиста · действия идут в базу'}</small></div>
             <button className={'tb mode' + (mode === 'view' ? ' on' : '')} data-mode="view" onClick={() => { setMode('view'); setEd(''); setAdding(false) }}>👁 Режим просмотра</button>
             <button className={'tb mode' + (mode === 'logist' ? ' on' : '')} data-mode="logist" onClick={() => setMode('logist')}>🚚 Режим логиста</button>
+            <button className={'tb mode' + (tab === 'history' ? ' on' : '')} data-tab="history" onClick={() => setTab(tab === 'history' ? 'board' : 'history')}>🕘 История</button>
           </>
         ) : <>
         <div className="who">Логист · {user.name}<small>{viewAs ? 'просмотр · ' : ''}{busy ? 'сохраняю…' : 'доска · действия идут в базу'}</small></div>
         <div className="menu">
-          <button className="tb" onClick={() => setMenu(!menu)}>☰ {tab === 'stock' ? 'Остаток' : tab === 'shift' ? 'Смена' : 'Доска'}</button>
+          <button className="tb" onClick={() => setMenu(!menu)}>☰ {tab === 'stock' ? 'Остаток' : tab === 'shift' ? 'Смена' : tab === 'history' ? 'История' : 'Доска'}</button>
           {menu && (
             <div className="drop" onClick={() => setMenu(false)}>
               <button className={tab === 'board' ? 'on' : ''} onClick={() => setTab('board')}>📋 Доска</button>
               <button className={tab === 'stock' ? 'on' : ''} onClick={() => setTab('stock')}>📦 Остаток склада</button>
               <button className={tab === 'shift' ? 'on' : ''} onClick={() => setTab('shift')}>📊 Смена · отчёт дня</button>
+              <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>🕘 История карточек</button>
               <div className="sep" />
               <InstallApp compact />
               <a href={backHref + '?tab=changes'}>⚡ Правки</a>
@@ -264,6 +267,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
       {!admin && <InstallApp />}
       {tab === 'stock' && <LogistStock uid={uid} />}
       {tab === 'shift' && <LogistShift />}
+      {tab === 'history' && <LogistHistory uid={uid} adminOrgId={adminOrgId} />}
       {tab === 'board' && <div className="kpis">
         <span className="kpi">В работе <b>{shown.filter(c => !c.info).length}</b></span>
         <span className="kpi">Позиций <b>{shown.filter(c => !c.info).reduce((s, c) => s + c.items.length, 0)}</b></span>

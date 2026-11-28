@@ -110,6 +110,9 @@ export const logistOrders = (uid?: string) => getArray(`/api/logist/orders${uid 
 // Доска логиста (прототип, только чтение): колонки-поставщики + этапы.
 export const logistBoardData = (uid?: string) => getObj<any>(`/api/logist/board${uid ? `?uid=${uid}` : ''}`, { cols: [], cards: [] })
 // Доска всех логистов орг — экран админки «Доска логиста».
+// 🕘 История карточек доски: uid — просмотр-как, orgId — админская доска всех логистов.
+export const logistHistory = (o: { uid?: string; orgId?: string } = {}) =>
+  getArray<any>(`/api/logist/history${o.orgId ? `?all=1&orgId=${o.orgId}` : o.uid ? `?uid=${o.uid}` : ''}`)
 export const logistBoardAll = (orgId?: string) => getObj<any>(`/api/logist/board?all=1${orgId ? `&orgId=${orgId}` : ''}`, { cols: [], cards: [] })
 export const clientOrders = (uid?: string) => getArray(`/api/client/orders${uid ? `?uid=${uid}` : ''}`)
 export const branchOrders = (uid?: string) => getArray(`/api/branch/orders${uid ? `?uid=${uid}` : ''}`)

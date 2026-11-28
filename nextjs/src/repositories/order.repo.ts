@@ -200,6 +200,15 @@ export const getOrder = (id: string) =>
 export const positionsByCard = (cardId: string) =>
   db.select().from(orderPositions).where(eq(orderPositions.cardId, cardId)).orderBy(orderPositions.id)
 
+// История для вкладки «🕘 История» доски логиста: журнал сразу по набору карточек + когда и кем созданы.
+export const historyByCards = (ids: string[]) => ids.length
+  ? db.select({ cardId: orderHistory.cardId, action: orderHistory.action, detail: orderHistory.detail, userName: orderHistory.userName, createdAt: orderHistory.createdAt })
+      .from(orderHistory).where(inArray(orderHistory.cardId, ids)).orderBy(orderHistory.createdAt)
+  : Promise.resolve([] as any[])
+export const cardsMeta = (ids: string[]) => ids.length
+  ? db.select({ id: orders.id, createdAt: orders.createdAt, fromName: orders.fromName, kind: orders.kind }).from(orders).where(inArray(orders.id, ids))
+  : Promise.resolve([] as any[])
+
 export const historyByCard = (cardId: string) =>
   db.select().from(orderHistory).where(eq(orderHistory.cardId, cardId)).orderBy(desc(orderHistory.createdAt))
 

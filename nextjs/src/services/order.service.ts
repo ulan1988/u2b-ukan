@@ -1246,6 +1246,36 @@ export async function stepBack(cardId: string, actor?: Session | null): Promise<
 // Данные берём из того же listForLogist (роли/фильтры не меняем), НИЧЕГО не пишем: экран
 // read-only, правки живут только в браузере, пока смотрим прототип. Цен в ответе нет —
 // у логиста их не бывает (правило владельца 19.11.2026).
+// 🕘 ИСТОРИЯ НА ДОСКЕ ЛОГИСТА (просьба владельца 28.11.2026): только по карточкам, которые сейчас стоят на доске, —
+// когда и кем создана, все перемещения (оформлен закуп, пришёл, доставлено, назад, отложено, проводки накладных),
+// чтобы логист и админ могли прочесть путь карточки. Источник — журнал order_history, ничего не пишем.
+const HIST_LABEL: Record<string, string> = {
+  create: 'Создана', updatePos: 'Позиция изменена', updatePosDetail: 'Позиция изменена', deletePos: 'Позиция удалена',
+  invoice: 'Накладная проведена', invoiceCancel: 'Накладная сторнирована', stepBack: 'Возвращена на шаг назад',
+  defer: 'Отложено', split: 'Разделена', returnOut: 'Возвращена из исходящих', finalizePurchase: 'Закуп оформлен',
+}
+export async function logistHistory(orgId: string, userId: string, all = false) {
+  const b: any = await logistBoard(orgId, userId, all)
+  const colName: Record<string, string> = {}; for (const c of b.cols || []) colName[c.id] = c.name
+  const byCode: Record<string, any> = {}
+  for (const c of b.cards || []) {
+    const x = byCode[c.code] ||= { code: c.code, client: c.client, cols: [] as string[], kind: c.k }
+    const nm = colName[c.col] || c.col; if (!x.cols.includes(nm)) x.cols.push(nm)
+  }
+  const ids = Object.keys(byCode)
+  const [hist, meta] = await Promise.all([repo.historyByCards(ids), repo.cardsMeta(ids)])
+  const metaById: Record<string, any> = {}; for (const m of meta as any[]) metaById[m.id] = m
+  for (const id of ids) {
+    const m = metaById[id]
+    const ev = (hist as any[]).filter(h => h.cardId === id).map(h => ({ at: h.createdAt, text: h.detail || HIST_LABEL[h.action] || h.action, who: h.userName || '' }))
+    // Запись «создана» есть не у всех старых карточек — добавляем её из самой карточки.
+    if (m && !(hist as any[]).some(h => h.cardId === id && h.action === 'create')) ev.unshift({ at: m.createdAt, text: 'Создана', who: m.fromName || '' })
+    byCode[id].events = ev
+    byCode[id].last = ev.length ? ev[ev.length - 1].at : m?.createdAt
+  }
+  return Object.values(byCode).sort((a: any, z: any) => new Date(z.last).getTime() - new Date(a.last).getTime())
+}
+
 export async function logistBoard(orgId: string, userId: string, all = false) {
   // СКОРОСТЬ: Neon отвечает ~0,3 с на запрос, поэтому все обращения идут ПАРАЛЛЕЛЬНО и только
   // по своей орг. Раньше доска звала listForLogist (он тянет ВСЕ орг и делает ~7 запросов
