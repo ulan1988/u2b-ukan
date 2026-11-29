@@ -132,7 +132,9 @@ export default function ProductionWorkbench({ order, uid, hqOrgId, contragents, 
     // Имя строки собираем сразу по формуле «вид + цвет + см» (видно в таблице)
     const name = itemName({ name: base, color: qColor, cm: accKind.measure ? qCm : '' })
     const qty = Math.max(1, Number(qQty) || 1)
-    const row: Row = { productId: prod?.id || '', name, color: qColor === 'decor' ? 'decor' : (qColor || extractRal(name)), cm: accKind.measure ? qCm : '', qty: String(qty), price: '' }
+    // Изделие с размером — НЕ привязываем к найденной карточке (там чужие см: «Изделие 7024 7 см»): поле имени
+    // показывало бы её имя, а накладная провела бы не тот товар. Товар заведётся по имени с реальными см.
+    const row: Row = { productId: accKind.measure ? '' : (prod?.id || ''), name, color: qColor === 'decor' ? 'decor' : (qColor || extractRal(name)), cm: accKind.measure ? qCm : '', qty: String(qty), price: '' }
     setRows(rs => [...rs.filter(r => r.name || r.productId || r.cm), row])
     setQCm(''); setQQty('')
     if (accKind.measure) setTimeout(() => cmRef.current?.focus(), 0)
@@ -344,7 +346,7 @@ export default function ProductionWorkbench({ order, uid, hqOrgId, contragents, 
                 <td style={{ padding: '4px 4px', width: 56 }}><input data-qty style={{ ...inp, width: 50, textAlign: 'right' }} inputMode="numeric" value={r.qty} onChange={e => setRow(i, { qty: e.target.value.replace(/[^0-9.,]/g, '') })} placeholder="шт" /></td>
                 <td style={{ padding: '4px 4px', width: 84, textAlign: 'right', fontSize: 13 }}>
                   <input style={{ ...inp, width: 74, textAlign: 'right' }} inputMode="decimal" value={r.price} onChange={e => setRow(i, { price: e.target.value.replace(/[^0-9.,]/g, '') })} placeholder={isIzdelie(rowName(r)) ? 'за см' : 'цена'} title={isIzdelie(rowName(r)) ? 'цена за см (сумма = см × кол-во × цена)' : 'цена за штуку'} />
-                  {izdRow(r) && unitPrice(r) > 0 && <div data-izd-piece style={{ fontSize: 10.5, lineHeight: 1.25, marginTop: 2, fontWeight: 700, color: unitPrice(r) > IZD_MAX_PER_CM ? '#c1121c' : '#7a3aaa', whiteSpace: 'nowrap' }}>за см · {Math.round(pieceOf(r)).toLocaleString('ru-RU')} ₸/шт</div>}
+                  {izdRow(r) && unitPrice(r) > 0 && <div data-izd-piece style={{ fontSize: 10.5, lineHeight: 1.25, marginTop: 2, fontWeight: 700, color: unitPrice(r) > IZD_MAX_PER_CM ? '#c1121c' : '#7a3aaa', whiteSpace: 'nowrap' }}>1 шт = {Math.round(pieceOf(r)).toLocaleString('ru-RU')} ₸ ({r.cm} см × {unitPrice(r)})</div>}
                 </td>
                 <td style={{ padding: '4px 6px', width: 90, textAlign: 'right', fontSize: 13, fontWeight: 700 }}>{rowSum(r) ? Math.round(rowSum(r)).toLocaleString('ru-RU') : '—'}</td>
                 <td style={{ padding: '4px 4px', width: 46, whiteSpace: 'nowrap' }}>
