@@ -177,7 +177,10 @@ export async function payCard(cardId: string, p: PayInput, actor?: Session | nul
     await repo.updateOrder(cardId, { contactId: bridge as string })   // расходная производителя → головному (мост → зеркало)
     try { inv = await postOrderInvoice(cardId, actor, p.date) }
     finally { await repo.updateOrder(cardId, { contactId: endClient as string }) }   // вернуть заказчика даже при сбое проведения
-    if (inv.ok) { try { await createHqSaleToClient(endClient as string, positions, cardId, (order as any).specProjectId, p.date) } catch (e) { console.error('createHqSaleToClient', cardId, e) } }
+    // ПОЗИЦИИ ЧИТАЕМ ЗАНОВО (баг 29.11.2026: «J фазка 7024» ×100 выпала из расходной головного): новый товар
+    // заводится при выпуске/проводке, поэтому в снимке `positions` у такой строки ещё нет productId —
+    // createHqSaleToClient отбрасывает строки без товара, и расходная ГО выходила короче приходной.
+    if (inv.ok) { try { await createHqSaleToClient(endClient as string, await repo.positionsByCard(cardId), cardId, (order as any).specProjectId, p.date) } catch (e) { console.error('createHqSaleToClient', cardId, e) } }
   } else {
     inv = await postOrderInvoice(cardId, actor, p.date)
   }
