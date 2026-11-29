@@ -75,6 +75,12 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const [loading, setLoading] = useState(true)
   const [fold, setFold] = useState<Record<string, boolean>>({})
   const [find, setFind] = useState('')
+  // ФИЛЬТР ПО ДНЮ (просьба владельца 29.11.2026, только админская доска): «Сегодня / Вчера / календарь».
+  // Пусто = все карточки, как было. День сравниваем с временем карточки «ДД.ММ ЧЧ:ММ» (Астана, UTC+5).
+  const [day, setDay] = useState('')
+  const dm = (off: number) => { const d = new Date(Date.now() + 5 * 3600e3 - off * 86400e3); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0') }
+  const dayFromInput = (v: string) => (v ? v.slice(8, 10) + '.' + v.slice(5, 7) : '')
+  const [dayInput, setDayInput] = useState('')
   const [open, setOpen] = useState('')
   const [ed, setEd] = useState('')
   const [adding, setAdding] = useState(false)
@@ -123,8 +129,8 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     })()
   }, [user.id, viewAs, adminOrgId])
 
-  const shown = useMemo(() => cards.filter(c => !find.trim() ||
-    matchWords(find, c.client, c.code, c.who, ...c.items.map(i => i.n))), [cards, find])
+  const shown = useMemo(() => cards.filter(c => (!admin || !day || String(c.time || '').startsWith(day)) && (!find.trim() ||
+    matchWords(find, c.client, c.code, c.who, ...c.items.map(i => i.n)))), [cards, find, day, admin])
   const found = useMemo(() => (q.trim() ? prods.filter(p => matchWords(q, p.name)).slice(0, 8) : []), [q, prods])
 
   // КОПИРОВАНИЕ (просьба владельца 20.11.2026): 📋 рядом с датой — вся карточка с позициями и
@@ -257,6 +263,13 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
         </div>
         </>}
         <span className="sp" />
+        {admin && tab === 'board' && <>
+          <button className={'tb mode' + (!day ? ' on' : '')} onClick={() => { setDay(''); setDayInput('') }}>Все</button>
+          <button className={'tb mode' + (day && day === dm(0) && !dayInput ? ' on' : '')} onClick={() => { setDay(dm(0)); setDayInput('') }}>Сегодня</button>
+          <button className={'tb mode' + (day && day === dm(1) && !dayInput ? ' on' : '')} onClick={() => { setDay(dm(1)); setDayInput('') }}>Вчера</button>
+          <input type="date" className="find" style={{ width: 150, flex: '0 0 auto' }} value={dayInput} max={new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}
+            onChange={e => { setDayInput(e.target.value); setDay(dayFromInput(e.target.value)) }} title="выбрать день" />
+        </>}
         {tab === 'board' && <input className="find" value={find} onChange={e => setFind(e.target.value)} placeholder="поиск: заказчик, товар, №" />}
         {tab === 'board' && <button className="tb" onClick={() => {
           const any = cols.some(c => !fold[c.id])
