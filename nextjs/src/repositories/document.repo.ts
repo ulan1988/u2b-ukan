@@ -438,7 +438,7 @@ export const mergeCandidates = (orgId: string, docId: string, contragentId: stri
     .from(documents)
     .where(and(eq(documents.orgId, orgId), eq(documents.type, 'purchase'), eq(documents.contragentId, contragentId),
       ne(documents.id, docId), ne(documents.status, 'cancelled')))
-    .orderBy(desc(documents.date)).limit(60)
+    .orderBy(desc(documents.date), documents.number).limit(200)
 
 // Перелить одну приходную в другую. Переезжают СТРОКИ (в свой блок = номер исходной),
 // движения склада (днём приёмника), FIFO-связки, оплаты, привязки листа «Деньги»,

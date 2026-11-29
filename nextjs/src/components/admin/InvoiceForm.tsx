@@ -775,7 +775,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
               <div style={{ fontSize: 12.5, color: COLORS.textMuted, marginTop: 4, lineHeight: 1.5 }}>
                 Приходные поставщика «{data?.contragent?.name || '—'}». Строки, склад, себестоимость и оплаты переедут сюда; расходные не трогаем.
               </div>
-              <input style={{ ...inp, marginTop: 10 }} placeholder="🔎 поиск по номеру или дате…" value={mQ} onChange={e => setMQ(e.target.value)} />
+              <input style={{ ...inp, marginTop: 10 }} placeholder="🔎 номер, дата (23.11), сумма…" value={mQ} onChange={e => setMQ(e.target.value)} />
             </div>
             <div style={{ overflowY: 'auto', padding: '8px 12px', flex: 1 }}>
               {/* УЖЕ ВЛИТЫЕ СЮДА — можно отыграть, если объединили не ту. */}
@@ -792,14 +792,30 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                   ))}
                 </div>
               )}
-              {cands.filter((c: any) => matchWords(mQ, c.number, fmtDate(c.date))).map((c: any) => (
-                <label key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 8px', borderBottom: '1px solid #f6f4f1', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={!!mPick[c.id]} onChange={e => setMPick(m => ({ ...m, [c.id]: e.target.checked }))} />
-                  <span style={{ fontWeight: 700, color: '#5b3fa8', fontSize: 13.5 }}>{c.number}</span>
-                  <span style={{ fontSize: 13, color: COLORS.textMuted }}>{fmtDate(c.date)}</span>
-                  <span style={{ marginLeft: 'auto', fontWeight: 700, fontSize: 13.5 }}>{m2(Number(c.total) || 0)} ₸</span>
-                </label>
-              ))}
+              {/* ПОРЯДОК И ПОИСК (просьба владельца 29.11.2026): строго по дням (свежие сверху), внутри дня — по номеру,
+                  день вынесен заголовком. Поиск по словам: номер, дата «23.11.2026» / «23 нояб.», сумма, вх. номер. */}
+              {(() => {
+                const dmy = (d: any) => { const x = String(d || '').slice(0, 10).split('-'); return x.length === 3 ? x[2] + '.' + x[1] + '.' + x[0] : '' }
+                const list = cands
+                  .filter((c: any) => matchWords(mQ, c.number, fmtDate(c.date), dmy(c.date), String(Math.round(Number(c.total) || 0)), c.inNumber || ''))
+                  .sort((x: any, y: any) => String(y.date).localeCompare(String(x.date)) || String(x.number).localeCompare(String(y.number), 'ru'))
+                if (cands.length && !list.length) return <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>По запросу «{mQ}» ничего нет среди других приходных этого поставщика{matchWords(mQ, o.number) ? ' — это номер самой открытой накладной' : ''}.</div>
+                let prev = ''
+                return list.map((c: any) => {
+                  const day = String(c.date || '').slice(0, 10), head = day !== prev; prev = day
+                  return (
+                    <div key={c.id}>
+                      {head && <div style={{ padding: '10px 8px 4px', fontSize: 12, fontWeight: 800, color: COLORS.textMuted, letterSpacing: '.3px' }}>{dmy(c.date)} · {list.filter((z: any) => String(z.date || '').slice(0, 10) === day).length} шт</div>}
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 8px', borderBottom: '1px solid #f6f4f1', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={!!mPick[c.id]} onChange={e => setMPick(m => ({ ...m, [c.id]: e.target.checked }))} />
+                        <span style={{ fontWeight: 700, color: '#5b3fa8', fontSize: 13.5 }}>{c.number}</span>
+                        {c.inNumber ? <span style={{ fontSize: 12, color: COLORS.textMuted }}>вх. {c.inNumber}</span> : null}
+                        <span style={{ marginLeft: 'auto', fontWeight: 700, fontSize: 13.5 }}>{m2(Number(c.total) || 0)} ₸</span>
+                      </label>
+                    </div>
+                  )
+                })
+              })()}
               {!cands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>Других приходных этого поставщика нет.</div>}
             </div>
             <div style={{ padding: '12px 20px', borderTop: '1px solid #f1efec', display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
