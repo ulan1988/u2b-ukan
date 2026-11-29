@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { COLORS } from '@/lib/colors'
 import { fmtDate } from '@/lib/adminFmt'
 import { getDocument, updateDocument, deleteInvoiceLine, applyToChildren, createPurchase, createSale, purgeDocument, mergeInfo, mergeDocs, unmergeDoc } from '@/lib/api/docs'
-import { listProducts, autoPrices } from '@/lib/api/refs'
+import { listProducts, autoPrices, bulkSetPrices } from '@/lib/api/refs'
 import { finance } from '@/lib/api/finance'
 import { matchWords } from '@/lib/search'
 import { cursorSoon, enterTo } from '@/lib/smartCursor'
@@ -248,6 +248,28 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     const pr = products.find((x: any) => x.id === l.productId); if (!pr) return 0
     const v = isSale ? (priceByType(pr, buyerPT) || 0) : (Number(pr.priceIn) || 0)
     return v > 0 && Math.abs(v - (Number(l.price) || 0)) > 0.004 ? v : 0
+  }
+  // 💰 ОБНОВИТЬ ЦЕНЫ В НОМЕНКЛАТУРЕ (просьба владельца 29.11.2026): поставщик поднял цену — вписал новую в строке,
+  // нажал кнопку сверху, и она записалась в карточку товара: приходная → закуп (общий на все орг), расходная → цена
+  // продажи своей орг по типу цены покупателя. В следующий раз подставится уже новая. Изделия (цена за см) не трогаем.
+  // Цена товара в номенклатуре (0 — ещё не вписана): её и сравниваем со строкой.
+  const nomPrice = (l: any) => { const pr = products.find((x: any) => x.id === l.productId); return pr ? (isSale ? (priceByType(pr, buyerPT) || 0) : (Number(pr.priceIn) || 0)) : -1 }
+  const priceDiffs = lines.filter((l: any) => l.productId && !(Number(l.widthCm) > 0) && Number(l.price) > 0 && nomPrice(l) >= 0 && Math.abs(nomPrice(l) - Number(l.price)) > 0.004)
+  async function pushPrices() {
+    const org = data?.doc?.orgId || newOrgId; if (!priceDiffs.length || busy) return
+    const field = !isSale ? 'priceIn' : buyerPT === 'opt' ? 'priceOpt' : buyerPT === 'spec' ? 'priceSpec' : 'priceRetail'
+    const what = !isSale ? 'закуп' : 'цену продажи (' + (buyerPT === 'opt' ? 'опт' : buyerPT === 'spec' ? 'спец' : 'розница') + ')'
+    const last = new Map<string, any>(); for (const l of priceDiffs) last.set(String(l.productId), l)   // товар дважды — берём последнюю строку
+    const list = Array.from(last.values())
+    const NL = String.fromCharCode(10)
+    if (!window.confirm('Записать ' + what + ' в номенклатуру?' + NL + NL + list.map((l: any) => (l.name || '') + ': ' + (nomPrice(l) > 0 ? m2(nomPrice(l)) : 'нет цены') + ' → ' + m2(Number(l.price))).join(NL) + (!isSale ? NL + NL + 'Закуп общий для всех организаций.' : ''))) return
+    setBusy(true)
+    try {
+      for (const l of list) await bulkSetPrices({ ids: [String(l.productId)], orgId: org, [field]: Number(l.price) } as any)
+      const ps: any = await listProducts(org as string); setProducts(Array.isArray(ps) ? ps : [])
+      setFlash('✓ В номенклатуре обновлено цен: ' + list.length)
+    } catch { setFlash('⚠ Не удалось обновить цены') }
+    setBusy(false)
   }
   const priceOf = (pr: any) => (newType === 'purchase' ? Number(pr.priceIn) || 0 : (priceByType(pr, buyerPT) || Number(pr.priceRetail) || Number(pr.priceIn) || 0))
   // label — имя строки, если оно отличается от имени товара (комплектующее с цветом → базовый товар).
@@ -651,6 +673,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                   <button onClick={addBlock} style={{ padding: '6px 12px', borderRadius: 8, border: '1.5px dashed #b79bd6', background: '#faf5ff', color: '#7a3aaa', cursor: 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>＋ Блок (накладная поставщика)</button>
                   {blocks.length > 0 && <span style={{ fontSize: 12, color: COLORS.textMuted }}>Перетаскивай строки за ⠿ между блоками</span>}
+                  {priceDiffs.length > 0 && <button onClick={pushPrices} disabled={busy} title={isSale ? 'Записать цены этих строк в прайс своей организации (тип цены покупателя)' : 'Записать цены этих строк закупом в номенклатуру — в следующий раз подставятся они'}
+                    style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 8, border: '1.5px solid #cfe3d6', background: '#f1faf4', color: '#1f7a4d', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>💰 Обновить {isSale ? 'цены' : 'закуп'} в номенклатуре · {new Set(priceDiffs.map((l: any) => String(l.productId))).size}</button>}
                 </div>
                 {(blocks.length ? ['', ...blocks] : ['']).map(bn => {
                   const gl = lines.filter(l => (l.block || '') === bn)
