@@ -104,9 +104,12 @@ export default function ProductionWorkbench({ order, uid, hqOrgId, contragents, 
   // Виды комплектующих ДИНАМИЧНО: базовый набор (nomTree) + всё, что реально есть в номенклатуре
   // (папка «Комплектующие») — новый вид (напр. «J фаска») появляется чипом сам.
   const STATIC = overlayFor('комплектующие')[0]?.items || []
+  const FAV_EXTRA = new Set(['h - профиль дерево', 'j фазка'])
   const staticLabels = new Set(STATIC.map((i: any) => (i.label || '').toLowerCase().replace(/ё/g, 'е')))
   const dynKinds = Array.from(new Set(products.filter(inCompl).map((p: any) => kindOf(p.name)).filter(Boolean)))
-    .filter(nm => { const l = nm.toLowerCase().replace(/ё/g, 'е'); return !staticLabels.has(l) && !/издели/i.test(l) })
+    // ИЗБРАННЫЕ (правило владельца 29.11.2026): в чипах стол мастера держит только свои виды, а не всю папку
+    // «Комплектующие» (Аквилон, Конёк, Откос… — мусор для быстрого набора). Остальное — через 📖 Каталог.
+    .filter(nm => { const l = nm.toLowerCase().replace(/ё/g, 'е'); return !staticLabels.has(l) && !/издели/i.test(l) && FAV_EXTRA.has(l) })
     .sort((a, b) => a.localeCompare(b, 'ru'))
     .map((nm): NomItem => ({ key: 'dyn_' + nm.toLowerCase().replace(/[^a-zа-я0-9]+/gi, '_'), label: nm, terms: [nm] }))
   const ACC: NomItem[] = [...STATIC, ...dynKinds]
