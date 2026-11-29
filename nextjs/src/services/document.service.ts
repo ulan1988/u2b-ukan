@@ -167,7 +167,11 @@ async function mirrorBetweenOrgs(input: any, doc: { id: string; number: string }
   // ИСКЛЮЧЕНИЕ (правило 21.11.2026): отгрузка получателю по закупу тоже идёт с sourceOrderId,
   // но своего зеркала у неё НЕТ — у филиала-получателя приходная не появлялась совсем.
   // Такие накладные помечают forceMirror и зеркалятся здесь.
-  if ((input as any).noMirror || (input as any).parentDocId) return
+  // ЦЕПОЧКА «ДОЛГ К ГОЛОВНОМУ» (баг 29.11.2026): расходная ГО на заказчика-филиал (Кристалл) несёт и
+  // parentDocId (мать — приходная ГО), и sourceOrderId, поэтому зеркало у заказчика не рождалось ни разу
+  // (0 из 7 цепочек): товар не приходил на склад Кристалла, долг перед ГО у него не вёлся. Такие накладные
+  // помечают forceMirror. От зеркала зеркала защищает noMirror, который ставится на само зеркало.
+  if ((input as any).noMirror || ((input as any).parentDocId && !(input as any).forceMirror)) return
   if ((input as any).sourceOrderId && !(input as any).forceMirror) return
   try {
     const [cp] = await docRepo.contragentById(input.contragentId)
