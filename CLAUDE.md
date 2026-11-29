@@ -1,6 +1,6 @@
 # u2b-ukan — ERP-ядро + CRM «Улкан» (торговля/производство металлом)
 
-> Читать ПЕРВЫМ в каждой сессии. Планы: `PLAN.md` (ERP-ядро), `ULKAN-PLAN.md` (оперативка/канбан),
+> Читать ПЕРВЫМ в каждой сессии. **Домино:** `docs/DOMINO-MODEL.md` (карта цепочек и правила D01…D22), проверка — `cd nextjs && node scripts/domino-check.mjs`, агент `domino`. Планы: `PLAN.md` (ERP-ядро), `ULKAN-PLAN.md` (оперативка/канбан),
 > `docs/PRODUCER-BRANCH.md` (поток лист→изделие), `docs/SCHEMA.md`. Память сессий: `~/.claude/.../memory/`.
 
 ## Стек и деплой
