@@ -742,19 +742,21 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
             </div>
 
             <div style={{ padding: '12px 20px', borderTop: '1px solid #f1efec', display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', position: 'sticky', bottom: 0, background: '#fff', zIndex: 6 }}>
-              {flash && <span style={{ marginRight: 'auto', fontSize: 13, color: flash.startsWith('⚠') ? '#b03020' : '#2e8a5e' }}>{flash}</span>}
+              {/* 🗑 УДАЛЕНИЕ — В САМОМ ЛЕВОМ УГЛУ, отдельно от рабочих кнопок (просьба владельца 29.11.2026: стояла рядом
+                  с «Закрыть»/«Сохранить» и нажималась случайно). Остальные кнопки прижаты вправо. */}
+              {!creating && <button onClick={purgeDoc} disabled={busy} title="Ошибочный документ: снять движения склада и стереть его совсем"
+                style={{ marginRight: 'auto', padding: '7px 12px', borderRadius: 8, border: '1.5px solid #ecd9d6', background: '#fff', color: '#b3261e', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 600, fontSize: 12.5, fontFamily: 'inherit' }}>🗑 Отменить и удалить</button>}
+              {flash && <span style={{ fontSize: 13, color: flash.startsWith('⚠') ? '#b03020' : '#2e8a5e' }}>{flash}</span>}
               {!creating && o.status !== 'cancelled' && (o.type === 'purchase' || o.type === 'sale') && <button onClick={() => setReturning(true)} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6c4bf', background: '#fff', color: '#b4574c', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>↩ Вернуть</button>}
               {!creating && o.type === 'purchase' && o.status !== 'cancelled' && (
                 <button onClick={openMerge} title="Поставщик привёз одной накладной: слить сюда другие приходные этого поставщика"
                   style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #cfc3ea', background: '#fff', color: '#5b3fa8', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>🔗 Объединить</button>
               )}
-              {!creating && <button onClick={purgeDoc} disabled={busy} title="Ошибочный документ: снять движения склада и стереть его совсем"
-                style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6c4bf', background: '#fff', color: '#b3261e', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>🗑 Отменить и удалить</button>}
               <button onClick={onClose} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14, fontFamily: 'inherit' }}>Закрыть</button>
               {creating && <button onClick={createDoc} disabled={busy} style={{ padding: '9px 22px', borderRadius: 8, border: 'none', background: COLORS.primary, color: '#fff', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 800, fontSize: 14, fontFamily: 'inherit', opacity: busy ? 0.6 : 1 }}>{busy ? '…' : (newType === 'sale' ? 'Создать расход' : 'Создать приход')}</button>}
               {!creating && <button onClick={() => save()} disabled={busy || o.status === 'cancelled'} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit', opacity: busy || o.status === 'cancelled' ? 0.6 : 1 }}>{busy ? '…' : 'Сохранить'}</button>}
               {!creating && (data?.children || []).length > 0 && o.status !== 'cancelled' && (
-                <button onClick={applyAll} disabled={busy} title="Разослать состав и цены дочерним накладным филиалов"
+                <button onClick={applyAll} disabled={busy} title="Зеркалу филиала — состав, количество и цены как здесь. Расходной покупателю — только состав и количество, её цены продажи не трогаем"
                   style={{ padding: '9px 18px', borderRadius: 8, border: 'none', background: '#4f46e5', color: '#fff', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit', opacity: busy ? 0.6 : 1 }}>
                   🌳 Применить всем ({(data.children || []).length})
                 </button>
