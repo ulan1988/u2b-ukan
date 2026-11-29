@@ -25,6 +25,19 @@ const r6 = (v: any) => Math.round((Number(v) || 0) * 1e6) / 1e6
 const amtOf = (l: any) => (l.amount != null && l.amount !== '' ? r2(l.amount) : lineAmount({ name: l.name, qty: Number(l.qty) || 0, price: Number(l.price) || 0, widthCm: l.widthCm }))
 const m2 = (v: number) => (Number(v) || 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
+// ДЕНЕЖНОЕ ПОЛЕ (просьба владельца 29.11.2026): сумма читается с разрядами («1 498 526,73»), а при вводе принимает
+// и запятую, и точку. Обычное числовое поле браузера стирало ввод на копейках — сумму «как у завода» было не вписать.
+function MoneyInput({ value, onChange, style, ...rest }: { value: number; onChange: (n: number) => void; style?: any; [k: string]: any }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const parse = (t: string) => Number(t.replace(/s/g, '').replace(',', '.'))
+  return (
+    <input {...rest} style={style} inputMode="decimal" value={draft !== null ? draft : (value ? m2(value) : '')}
+      onFocus={e => { setDraft(value ? String(Math.round(value * 100) / 100).replace('.', ',') : ''); const el = e.currentTarget; setTimeout(() => el.select(), 0) }}
+      onChange={e => { const t = e.target.value.replace(/[^0-9.,s]/g, ''); setDraft(t); const n = parse(t); if (t.trim() === '') onChange(0); else if (Number.isFinite(n)) onChange(n) }}
+      onBlur={() => setDraft(null)} />
+  )
+}
+
 // Форма накладной (1С УНФ), зеркальная: приходная (закуп) и расходная (продажа).
 // Тип определяется по doc.type. Правим «бумажные» поля: вх.номер/дата (только приходная),
 // операция, скидка, оплата, коммент + цена/ед./коммент строк.
@@ -690,9 +703,9 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                                   </>}</td>
                               {/* СУММУ при создании вписываем сами (как в накладной завода) — цена пересчитается. */}
                               <td style={{ padding: '6px 4px', textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap', width: 130 }}>
-                                <input data-line-amt={l.productId} onKeyDown={enterTo('input[data-nom-search]')} style={{ ...inp, padding: '4px 6px', textAlign: 'right', fontWeight: 700 }} type="number" step="0.01" value={amtOf(l) || ''} placeholder="0"
+                                <MoneyInput data-line-amt={l.productId} onKeyDown={enterTo('input[data-nom-search]')} style={{ ...inp, padding: '4px 6px', textAlign: 'right', fontWeight: 700 }} value={amtOf(l)} placeholder="0"
                                   title="сумма строки как в накладной поставщика — цена пересчитается назад (6 знаков), копейки не теряются"
-                                  onChange={e => setAmountL(l.id, Number(e.target.value))} /></td>
+                                  onChange={(n: number) => setAmountL(l.id, n)} /></td>
                               <td style={{ padding: '6px 4px', minWidth: 120 }}><input style={{ ...inp, padding: '4px 6px' }} value={l.comment || ''} onChange={e => updLine(l.id, { comment: e.target.value })} /></td>
                               <td style={{ padding: '6px 4px', width: 34, textAlign: 'center' }}><button type="button" onClick={() => creating ? dropLine(l.id) : delLine(l)} title="Убрать ошибочную позицию (товар вернётся на склад)" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#b03020', fontSize: 15, lineHeight: 1 }}>🗑</button></td>
                             </tr>
