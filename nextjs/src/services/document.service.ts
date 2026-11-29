@@ -469,6 +469,20 @@ export async function updateDocument(id: string, patch: any, actor?: { name?: st
     const [nowCg] = await docRepo.contragentById(String(patch.contragentId))
     if ((wasCg as any)?.orgRefId && !(nowCg as any)?.orgRefId) rolledBack = await cancelMirrorBranch(id)
   }
+  // ТО ЖЕ В ДРУГУЮ СТОРОНУ — смена ПОСТАВЩИКА приходной (правило 29.11.2026): стоял мост на нашу орг (будто купили
+  // у филиала), а на деле поставщик внешний — значит филиал нам ничего не отгружал. Его зеркальную расходную сторнируем
+  // (только зеркало в ЕГО книге; продажу получателю из этой же приходной не трогаем — товар ему действительно ушёл).
+  if (patch.contragentId && headBefore?.type === 'purchase' && String(patch.contragentId) !== String(headBefore.contragentId || '')) {
+    const [wasCg] = await docRepo.contragentById(headBefore.contragentId as string)
+    const [nowCg] = await docRepo.contragentById(String(patch.contragentId))
+    const wasOrg = (wasCg as any)?.orgRefId as string | undefined
+    if (wasOrg && wasOrg !== (nowCg as any)?.orgRefId) {
+      for (const c of await docRepo.childDocs(id)) {
+        if (String(c.orgId) !== String(wasOrg) || c.type !== 'sale') continue
+        await docRepo.cancelDocument(c.id); rolledBack.push(c.number)
+      }
+    }
+  }
   if (patch.contragentId) head.contragentId = String(patch.contragentId)
   // Поставщик расходной (у кого взят товар). Пусто → очищаем, снова выводится из связей.
   if (patch.supplierId !== undefined) head.supplierId = patch.supplierId ? String(patch.supplierId) : null

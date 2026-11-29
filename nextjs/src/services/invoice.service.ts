@@ -51,7 +51,14 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
   const wh = isPurchase && o.toWarehouseId ? { id: o.toWarehouseId } : await refsRepo.centralWarehouse(o.orgId)
   if (!wh) return { ok: false as const, error: 'Не найден склад (создайте центральный склад)' }
 
-  const contragentId = isPurchase ? (positions.find(p => p.supplierId)?.supplierId || o.contactId) : o.contactId
+  // ПОСТАВЩИК ЗАКУПА — ТОЛЬКО ИЗ СТРОКИ (баг 29.11.2026, ЗКП-0015-231126). Контрагент карточки-закупа — это ПОЛУЧАТЕЛЬ
+  // (для кого закуп, правило 12.11.2026), а не поставщик. Раньше при пустом поставщике в строке сюда подставлялся он:
+  // приходная выходила «от Нипы» при заказчике «Нипа», у Нипы рождалась ложная зеркальная расходная на 600 000 ₸.
+  if (isPurchase) {
+    const noSup = withProd.filter(p => !p.supplierId)
+    if (noSup.length) return { ok: false as const, error: `В закупе не указан поставщик: ${noSup.map(p => p.name1c || p.oral).slice(0, 3).join(', ')}${noSup.length > 3 ? ' и ещё ' + (noSup.length - 3) : ''}. Выберите поставщика в строке — получатель карточки поставщиком не подставляется` }
+  }
+  const contragentId = isPurchase ? (positions.find(p => p.supplierId)?.supplierId as string) : o.contactId
   if (!contragentId) return { ok: false as const, error: isPurchase ? 'В заявке не указан поставщик' : 'В заявке не указан клиент' }
 
   const normalPos = withProd.filter(p => !isTransit(p))
