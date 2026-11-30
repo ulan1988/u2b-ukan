@@ -117,3 +117,7 @@ export const copyColorPrices = (b: { orgId?: string; sourceSub: string; targetSu
 // при «долге к головному» цена считается так, как ГОЛОВНОЙ продаёт этому заказчику.
 export const autoPrices = (productIds: string[], contragentId?: string, names?: string[], orgId?: string) =>
   getObj(`/api/pricing?productIds=${productIds.join(',')}${names && names.length ? `&names=${encodeURIComponent(names.join('|'))}` : ''}${contragentId ? `&contragentId=${contragentId}` : ''}${orgId ? `&orgId=${orgId}` : ''}`, {})
+
+// Цены по поставщикам: { productId: цена } и запись цен (кнопка «Обновить цены поставщика»).
+export const supplierPrices = (supplierId: string): Promise<Record<string, number>> => getObj(`/api/supplier-prices?supplierId=${encodeURIComponent(supplierId)}`)
+export const saveSupplierPrices = (supplierId: string, items: Array<{ productId: string; price: number }>) => post('/api/supplier-prices', { supplierId, items })

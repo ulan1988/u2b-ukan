@@ -16,7 +16,7 @@ import { priceForClient, isIzdelie } from '@/lib/lineAmount'
 import { COLORS } from '@/lib/colors'
 import { fmtDate, fmtTime, isPurchase, sourceStyle, sourceLabel, statusStyle } from '@/lib/adminFmt'
 import { fetchRefs, fetchUsers, createOrder } from '@/lib/adminApi'
-import { autoPrices, settings as fetchSettings, createSpecProject } from '@/lib/api/refs'
+import { autoPrices, settings as fetchSettings, createSpecProject, supplierPrices } from '@/lib/api/refs'
 import { Btn, INP, inpSm, LBL, PAY, purple } from './reception/ui'
 import PurchaseDraft from './reception/PurchaseDraft'
 import ProcessingCard from './reception/ProcessingCard'
@@ -98,7 +98,8 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
   const rowPT = (r: any) => (allCags.find((c: any) => c.id === r?.recipientId)?.priceType) || clientPT()
   const salePriceOf = (p: any, r: any) => (p ? priceForClient(p, rowPT(r)) : 0)
   function pickProduct(i: number, p: any) {
-    const pr = kind === 'sale' ? priceForClient(p, clientPT()) : (Number(p.priceIn) || 0)
+    const hasSup = !!rows[i]?.supplierId   // поставщик уже выбран — закуп подставит блок «цены по поставщикам», не карточка товара
+    const pr = kind === 'sale' ? priceForClient(p, clientPT()) : (hasSup ? 0 : (Number(p.priceIn) || 0))
     const cost = Number(p.priceRetail) || 0
     const rt = transit || !!rows[i]?.transit
     // В ЗАКУПЕ две цены: price — закуп (в приходную), salePrice — продажа получателю (в расходную).
@@ -111,7 +112,7 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
       productId: p.id, name1c: p.name, unit: p.unit || 'шт',
       ...(p.widthCm != null ? { widthCm: String(p.widthCm) } : {}),
       price: pr > 0 ? String(pr) : '', autoPrice: pr > 0 ? String(pr) : '',
-      ...(kind === 'sale' && !rt && buy > 0 ? { costPrice: String(buy) } : {}),
+      ...(kind === 'sale' && !rt && buy > 0 && !hasSup ? { costPrice: String(buy), autoCost: String(buy) } : {}),
       ...(kind === 'purchase' ? { salePrice: sale > 0 ? String(sale) : '' } : {}),
       ...(rt && cost > 0 ? { costPrice: String(cost) } : {}),
     })
@@ -125,6 +126,33 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
   }
   const assignAllLogist = (uid: string) => uid && setRows(rs => rs.map(r => ({ ...r, respUserId: uid })))
   const assignAllSupplier = (sid: string) => sid && setRows(rs => rs.map(r => ({ ...r, supplierId: sid })))
+
+  // ЦЕНЫ ПО ПОСТАВЩИКАМ (правило владельца 30.11.2026): закуп зависит от того, КТО поставщик. Раньше в закуп у любого
+  // поставщика подставлялась заводская цена из карточки товара (Металл профиль). Теперь: выбрали поставщика в строке →
+  // закуп берётся из ЕГО цен (запоминаются при проведении приходной); у поставщика цены нет — поле пустое, а не чужая цена.
+  // Вписанное руками не трогаем: меняем только то, что подставила сама форма (autoPrice / autoCost / autoSup).
+  const [supPrices, setSupPrices] = useState<Record<string, Record<string, number>>>({})
+  const supSig = rows.map(r => (r.supplierId || '') + '|' + (r.productId || '')).join(';')
+  useEffect(() => {
+    const need = Array.from(new Set(rows.map(r => r.supplierId).filter(Boolean))).filter((s: any) => !(s in supPrices)) as string[]
+    need.forEach(sid => supplierPrices(sid).then(m => setSupPrices(p => ({ ...p, [sid]: m || {} }))).catch(() => setSupPrices(p => ({ ...p, [sid]: {} }))))
+    setRows(rs => {
+      let ch = false
+      const out = rs.map(r => {
+        if (!r.supplierId || !r.productId || !(r.supplierId in supPrices)) return r
+        if (isIzdelie(r.name1c) || Number(r.widthCm) > 0) return r            // у изделия цена за см — не поставщика
+        const field = kind === 'purchase' ? 'price' : 'costPrice'
+        const autoKey = kind === 'purchase' ? 'autoPrice' : 'autoCost'
+        const cur = String(r[field] || '').trim(), auto = String(r[autoKey] || ''), mine = String(r.autoSup || '')
+        if (cur && cur !== auto && cur !== mine) return r                     // вписано руками
+        const want = supPrices[r.supplierId][r.productId] || 0
+        if (want > 0) { if (cur === String(want)) return r; ch = true; return { ...r, [field]: String(want), autoSup: String(want) } }
+        if (cur) { ch = true; return { ...r, [field]: '', autoSup: '', [autoKey]: '' } }   // у поставщика цены нет — чужую (заводскую) убираем
+        return r
+      })
+      return ch ? out : rs
+    })
+  }, [supSig, supPrices, kind]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Заказчика выбрали ПОСЛЕ набора позиций — пустые цены заполняем по его типу цены.
   // Вписанные руками не трогаем (иначе затрём правку).
@@ -149,9 +177,10 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
       setRows(rs => rs.map(r => {
         const p = r.productId ? products.find((x: any) => x.id === r.productId) : null
         if (!p) return r
-        const buy = Number(p.priceIn) || 0
+        // закуп: у строки есть поставщик — его цена; нет — заводская из карточки товара
+        const buy = r.supplierId ? (supPrices[r.supplierId]?.[r.productId] || 0) : (Number(p.priceIn) || 0)
         const sale = salePriceOf(p, r)
-        return { ...r, ...(buy > 0 ? { price: String(buy) } : {}), ...(sale > 0 ? { salePrice: String(sale) } : {}) }
+        return { ...r, ...(buy > 0 ? { price: String(buy), autoPrice: String(buy) } : {}), ...(sale > 0 ? { salePrice: String(sale) } : {}) }
       }))
       toast('Цены подтянуты: закуп и продажа')
       return
@@ -193,7 +222,7 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
         name1c: nm, widthCm: cm, qty: String(it.qty), unit: it.unit, respUserId: log,
         price: kind === 'sale' ? (sale > 0 ? String(sale) : '') : (buy > 0 ? String(buy) : ''),
         autoPrice: kind === 'sale' ? (sale > 0 ? String(sale) : '') : (buy > 0 ? String(buy) : ''),
-        ...(kind === 'sale' && buy > 0 ? { costPrice: String(buy) } : {}),
+        ...(kind === 'sale' && buy > 0 ? { costPrice: String(buy), autoCost: String(buy) } : {}),
         ...(kind === 'purchase' && sale > 0 ? { salePrice: String(sale) } : {}),
       }
     })])

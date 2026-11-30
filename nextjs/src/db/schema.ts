@@ -106,6 +106,17 @@ export const productPrices = pgTable('product_prices', {
   priceSpec: money('price_spec').notNull().default('0'),
 }, t => ({ uniq: uniqueIndex('product_prices_org_product_uniq').on(t.orgId, t.productId) }))
 
+// ЦЕНЫ ПО ПОСТАВЩИКАМ (правило владельца 30.11.2026): закуп зависит от того, КТО поставщик. products.price_in — это
+// заводская цена (Металл профиль), и раньше она подставлялась в закуп у всех поставщиков. Теперь у каждого поставщика
+// своя цена по товару: запоминается при проведении/правке приходной и подставляется в форму заказа и в накладную.
+export const supplierPrices = pgTable('supplier_prices', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  supplierId: uuid('supplier_id').notNull().references(() => contragents.id, { onDelete: 'cascade' }),
+  productId: uuid('product_id').notNull().references(() => products.id, { onDelete: 'cascade' }),
+  price: numeric('price', { precision: 18, scale: 6 }).notNull().default('0'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, t => ({ uniq: uniqueIndex('supplier_prices_supplier_product_uniq').on(t.supplierId, t.productId) }))
+
 // Тип изделия (спецификация): стандартная ширина (см раскроя листа) + длина + ставка работы.
 // Один тип (Н-профиль=18) применяется ко всем цветным вариантам товара.
 export const specTypes = pgTable('spec_types', {

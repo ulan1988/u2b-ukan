@@ -71,6 +71,8 @@ export async function createPurchase(input: CreatePurchaseInput & { number?: str
   // сразу уходит ему расходной ТОЙ ЖЕ ДАТОЙ. Получатель-филиал увидит свою приходную
   // зеркалом (тем же днём, с ценой).
   if ((input as any).recipientId) await shipToRecipient(input, { id: docId, number: doc.number })
+  // Запомнить цены этого поставщика (подставятся в закуп в следующий раз).
+  try { const { rememberFromDocument } = await import('./supplierPrice.service'); await rememberFromDocument(docId) } catch { /* не критично */ }
   return { id: docId, number: doc.number, total }
 }
 
@@ -558,6 +560,8 @@ export async function updateDocument(id: string, patch: any, actor?: { name?: st
   if (changes.length || head.date) {
     try { const { applyToChildren } = await import('./docSync.service'); const r: any = await applyToChildren(id, actor as any, true); mirrorSynced = r.synced || 0; mirrorWarnings = r.warnings || [] } catch (e) { console.error('applyToChildren auto', id, e) }
   }
+  // Цены приходной исправили — запоминаем их за поставщиком (кроме зеркал между нашими орг).
+  if (Array.isArray(patch.lines) && patch.lines.some((l: any) => l.price !== undefined || l.amount !== undefined)) { try { const { rememberFromDocument } = await import('./supplierPrice.service'); await rememberFromDocument(id) } catch { /* не критично */ } }
   return { ok: true, mirrorSynced, mirrorWarnings, subtotal, discountSum, total: subtotal - discountSum, rolledBack, dateMoved, qtyMoved: qtyMoved.moved, qtySkipped: qtyMoved.skipped }
 }
 

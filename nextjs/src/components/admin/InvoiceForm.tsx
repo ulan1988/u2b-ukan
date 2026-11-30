@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { COLORS } from '@/lib/colors'
 import { fmtDate } from '@/lib/adminFmt'
 import { getDocument, updateDocument, deleteInvoiceLine, applyToChildren, createPurchase, createSale, purgeDocument, mergeInfo, mergeDocs, unmergeDoc } from '@/lib/api/docs'
-import { listProducts, autoPrices, bulkSetPrices } from '@/lib/api/refs'
+import { listProducts, autoPrices, bulkSetPrices, supplierPrices, saveSupplierPrices } from '@/lib/api/refs'
 import { finance } from '@/lib/api/finance'
 import { matchWords } from '@/lib/search'
 import { cursorSoon, enterTo } from '@/lib/smartCursor'
@@ -246,29 +246,44 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   const buyerPT = (cags.find((c: any) => c.id === f.contragentId)?.priceType) || 'retail'
   // Цена-подсказка для строки открытой накладной: закуп (приход) или цена по типу цены
   // контрагента (расход). Показываем, только если она отличается от вписанной.
+  // ЦЕНЫ ПО ПОСТАВЩИКАМ (30.11.2026): в приходной подсказка и кнопка «Обновить» работают с ценами ВЫБРАННОГО поставщика
+  // (supplier_prices), а не с заводской ценой из карточки товара (price_in) — она подходит только Металл профилю.
+  const [supPr, setSupPr] = useState<Record<string, number>>({})
+  useEffect(() => {
+    const sid = f.contragentId, t = data?.doc?.type
+    if (!sid || t !== 'purchase') { setSupPr({}); return }
+    supplierPrices(sid).then(m => setSupPr(m || {})).catch(() => setSupPr({}))
+  }, [f.contragentId, data?.doc?.type]) // eslint-disable-line react-hooks/exhaustive-deps
   const hintPrice = (l: any) => {
     const pr = products.find((x: any) => x.id === l.productId); if (!pr) return 0
-    const v = isSale ? (priceByType(pr, buyerPT) || 0) : (Number(pr.priceIn) || 0)
+    const v = isSale ? (priceByType(pr, buyerPT) || 0) : (supPr[String(l.productId)] || 0)
     return v > 0 && Math.abs(v - (Number(l.price) || 0)) > 0.004 ? v : 0
   }
   // 💰 ОБНОВИТЬ ЦЕНЫ В НОМЕНКЛАТУРЕ (просьба владельца 29.11.2026): поставщик поднял цену — вписал новую в строке,
   // нажал кнопку сверху, и она записалась в карточку товара: приходная → закуп (общий на все орг), расходная → цена
   // продажи своей орг по типу цены покупателя. В следующий раз подставится уже новая. Изделия (цена за см) не трогаем.
   // Цена товара в номенклатуре (0 — ещё не вписана): её и сравниваем со строкой.
-  const nomPrice = (l: any) => { const pr = products.find((x: any) => x.id === l.productId); return pr ? (isSale ? (priceByType(pr, buyerPT) || 0) : (Number(pr.priceIn) || 0)) : -1 }
+  const nomPrice = (l: any) => { const pr = products.find((x: any) => x.id === l.productId); return pr ? (isSale ? (priceByType(pr, buyerPT) || 0) : (supPr[String(l.productId)] || 0)) : -1 }
   async function pushPrices() {
     const org = data?.doc?.orgId || newOrgId; if (!priceDiffs.length || busy) return
-    const field = !isSale ? 'priceIn' : buyerPT === 'opt' ? 'priceOpt' : buyerPT === 'spec' ? 'priceSpec' : 'priceRetail'
-    const what = !isSale ? 'закуп' : 'цену продажи (' + (buyerPT === 'opt' ? 'опт' : buyerPT === 'spec' ? 'спец' : 'розница') + ')'
+    const field = buyerPT === 'opt' ? 'priceOpt' : buyerPT === 'spec' ? 'priceSpec' : 'priceRetail'
+    const supName = data?.contragent?.name || 'поставщика'
+    const what = !isSale ? 'закуп у «' + supName + '»' : 'цену продажи (' + (buyerPT === 'opt' ? 'опт' : buyerPT === 'spec' ? 'спец' : 'розница') + ')'
     const last = new Map<string, any>(); for (const l of priceDiffs) last.set(String(l.productId), l)   // товар дважды — берём последнюю строку
     const list = Array.from(last.values())
     const NL = String.fromCharCode(10)
-    if (!window.confirm('Записать ' + what + ' в номенклатуру?' + NL + NL + list.map((l: any) => (l.name || '') + ': ' + (nomPrice(l) > 0 ? m2(nomPrice(l)) : 'нет цены') + ' → ' + m2(Number(l.price))).join(NL) + (!isSale ? NL + NL + 'Закуп общий для всех организаций.' : ''))) return
+    if (!window.confirm('Записать ' + what + (!isSale ? '?' : ' в номенклатуру?') + NL + NL + list.map((l: any) => (l.name || '') + ': ' + (nomPrice(l) > 0 ? m2(nomPrice(l)) : 'нет цены') + ' → ' + m2(Number(l.price))).join(NL) + (!isSale ? NL + NL + 'Цена запомнится за этим поставщиком и подставится в заказы и накладные.' : ''))) return
     setBusy(true)
     try {
-      for (const l of list) await bulkSetPrices({ ids: [String(l.productId)], orgId: org, [field]: Number(l.price) } as any)
-      const ps: any = await listProducts(org as string); setProducts(Array.isArray(ps) ? ps : [])
-      setFlash('✓ В номенклатуре обновлено цен: ' + list.length)
+      if (!isSale) {
+        await saveSupplierPrices(String(f.contragentId), list.map((l: any) => ({ productId: String(l.productId), price: Number(l.price) })))
+        setSupPr(await supplierPrices(String(f.contragentId)))
+        setFlash('✓ Цены поставщика обновлены: ' + list.length)
+      } else {
+        for (const l of list) await bulkSetPrices({ ids: [String(l.productId)], orgId: org, [field]: Number(l.price) } as any)
+        const ps: any = await listProducts(org as string); setProducts(Array.isArray(ps) ? ps : [])
+        setFlash('✓ В номенклатуре обновлено цен: ' + list.length)
+      }
     } catch { setFlash('⚠ Не удалось обновить цены') }
     setBusy(false)
   }
@@ -684,7 +699,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                   <button onClick={addBlock} style={{ padding: '6px 12px', borderRadius: 8, border: '1.5px dashed #b79bd6', background: '#faf5ff', color: '#7a3aaa', cursor: 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>＋ Блок (накладная поставщика)</button>
                   {blocks.length > 0 && <span style={{ fontSize: 12, color: COLORS.textMuted }}>Перетаскивай строки за ⠿ между блоками</span>}
                   {priceDiffs.length > 0 && <button onClick={pushPrices} disabled={busy} title={isSale ? 'Записать цены этих строк в прайс своей организации (тип цены покупателя)' : 'Записать цены этих строк закупом в номенклатуру — в следующий раз подставятся они'}
-                    style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 8, border: '1.5px solid #cfe3d6', background: '#f1faf4', color: '#1f7a4d', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>💰 Обновить {isSale ? 'цены' : 'закуп'} в номенклатуре · {new Set(priceDiffs.map((l: any) => String(l.productId))).size}</button>}
+                    style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 8, border: '1.5px solid #cfe3d6', background: '#f1faf4', color: '#1f7a4d', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>💰 {isSale ? 'Обновить цены в номенклатуре' : 'Обновить цены поставщика'} · {new Set(priceDiffs.map((l: any) => String(l.productId))).size}</button>}
                 </div>
                 {(blocks.length ? ['', ...blocks] : ['']).map(bn => {
                   const gl = lines.filter(l => (l.block || '') === bn)
