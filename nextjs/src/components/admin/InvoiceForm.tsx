@@ -254,7 +254,6 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   // продажи своей орг по типу цены покупателя. В следующий раз подставится уже новая. Изделия (цена за см) не трогаем.
   // Цена товара в номенклатуре (0 — ещё не вписана): её и сравниваем со строкой.
   const nomPrice = (l: any) => { const pr = products.find((x: any) => x.id === l.productId); return pr ? (isSale ? (priceByType(pr, buyerPT) || 0) : (Number(pr.priceIn) || 0)) : -1 }
-  const priceDiffs = lines.filter((l: any) => l.productId && !(Number(l.widthCm) > 0) && Number(l.price) > 0 && nomPrice(l) >= 0 && Math.abs(nomPrice(l) - Number(l.price)) > 0.004)
   async function pushPrices() {
     const org = data?.doc?.orgId || newOrgId; if (!priceDiffs.length || busy) return
     const field = !isSale ? 'priceIn' : buyerPT === 'opt' ? 'priceOpt' : buyerPT === 'spec' ? 'priceSpec' : 'priceRetail'
@@ -485,6 +484,9 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
 
   const o = data?.doc
   const isSale = o?.type === 'sale'
+  // Строки, чья цена расходится с номенклатурой (кнопка «💰 Обновить … в номенклатуре»). Считается ПОСЛЕ isSale:
+  // раньше стояло выше и форма падала при открытии (обращение к isSale до объявления, 30.11.2026).
+  const priceDiffs = lines.filter((l: any) => l.productId && !(Number(l.widthCm) > 0) && Number(l.price) > 0 && nomPrice(l) >= 0 && Math.abs(nomPrice(l) - Number(l.price)) > 0.004)
   // Список для общего пикера контрагентов (поиск по словам, ⭐ избранные сверху). Контрагент
   // уже проведённой накладной может быть не в списке орг — добавляем его, чтобы не пропал.
   const cagList = (() => {
