@@ -381,6 +381,16 @@ async function applyQtyToChain(docId: string, qtyByProduct: Map<string, number>,
 }
 
 export async function updateDocument(id: string, patch: any, actor?: { name?: string } | null) {
+  // ЗЕРКАЛО ДЕРЖИТСЯ С ОБЕИХ СТОРОН (правило владельца 30.11.2026: «невозможно, чтобы расходная у нас такая, а у
+  // заказчика другой приход»). Правка ЗЕРКАЛЬНОЙ приходной (у Кристалла, у головного от Нипы) раньше оставалась только
+  // у неё — 13 из 82 пар разошлись. Теперь состав/кол-во/цены/скидка/дата такой приходной уходят в МАТЬ-расходную
+  // (там вся домино-логика: склад, FIFO, карточка), а мать сама присылает их обратно в зеркало. Свои поля бумаги
+  // зеркала (вх. номер/дата, комментарий, «проверено») остаются на нём.
+  if (!patch.__fromMirror) {
+    const up = await editViaMother(id, patch, actor)
+    if (up) return up
+  }
+  delete patch.__fromMirror
   // «Было» для журнала правок — снимаем ДО изменений (строки и шапка).
   const before = await docRepo.linesWithProduct(id)
   const [headBefore] = await docRepo.getDoc(id)
@@ -548,6 +558,46 @@ export async function updateDocument(id: string, patch: any, actor?: { name?: st
     try { const { applyToChildren } = await import('./docSync.service'); const r: any = await applyToChildren(id, actor as any, true); mirrorSynced = r.synced || 0; mirrorWarnings = r.warnings || [] } catch (e) { console.error('applyToChildren auto', id, e) }
   }
   return { ok: true, mirrorSynced, mirrorWarnings, subtotal, discountSum, total: subtotal - discountSum, rolledBack, dateMoved, qtyMoved: qtyMoved.moved, qtySkipped: qtyMoved.skipped }
+}
+
+// Правка зеркальной приходной → правка её матери-расходной (в другой орг). Строки сопоставляются по товару;
+// если товар в матери встречается не один раз или отсутствует — не угадываем, правим как раньше (только зеркало)
+// и возвращаем null. Возвращает ответ правки матери (+ пометку), когда всё ушло через неё.
+async function editViaMother(id: string, patch: any, actor?: { name?: string } | null) {
+  const [child] = await docRepo.getDoc(id)
+  if (!child || child.type !== 'purchase' || !child.parentDocId || child.status === 'cancelled') return null
+  const [mother] = await docRepo.getDoc(child.parentDocId)
+  if (!mother || mother.type !== 'sale' || mother.status === 'cancelled' || String(mother.orgId) === String(child.orgId)) return null
+  const touchesBody = Array.isArray(patch.lines) || patch.date !== undefined || patch.discountSum !== undefined || patch.discountPct !== undefined
+  if (!touchesBody) return null
+  const own: any = {}   // поля бумаги самого зеркала
+  for (const k of ['number', 'inNumber', 'inDate', 'comment', 'operation', 'reviewed', 'paidSum']) if (patch[k] !== undefined) own[k] = patch[k]
+  const mPatch: any = {}
+  if (patch.date !== undefined) mPatch.date = patch.date
+  if (patch.discountSum !== undefined) mPatch.discountSum = patch.discountSum
+  if (patch.discountPct !== undefined) mPatch.discountPct = patch.discountPct
+  if (Array.isArray(patch.lines)) {
+    const cl = await docRepo.linesWithProduct(id), ml = await docRepo.linesWithProduct(mother.id)
+    const byId = new Map(cl.map((l: any) => [String(l.id), l]))
+    const mByProd = new Map<string, any[]>()
+    for (const l of ml as any[]) { const k = String(l.productId || ''); mByProd.set(k, [...(mByProd.get(k) || []), l]) }
+    const lines: any[] = []
+    for (const pl of patch.lines) {
+      const c: any = byId.get(String(pl.id)); if (!c) continue
+      if (pl.productId && String(pl.productId) !== String(c.productId)) return null          // смена товара в зеркале — не угадываем
+      const m = mByProd.get(String(c.productId || '')) || []
+      if (m.length !== 1) return null
+      const same = Number(pl.qty ?? c.qty) === Number(c.qty) && Number(pl.price ?? c.price) === Number(c.price) && (pl.amount === undefined || Math.abs(Number(pl.amount) - Number(c.amount)) < 0.005)
+      if (same) continue
+      lines.push({ id: m[0].id, qty: pl.qty ?? c.qty, price: pl.price ?? c.price, ...(pl.amount !== undefined ? { amount: pl.amount } : {}) })
+    }
+    if (lines.length) mPatch.lines = lines
+  }
+  if (!Object.keys(mPatch).length) return null
+  const r: any = await updateDocument(mother.id, mPatch, actor)
+  if (Object.keys(own).length) await updateDocument(id, { ...own, __fromMirror: true }, actor)
+  await docRepo.insertDocHistory({ documentId: id, action: 'edit', detail: `Правка ушла в расходную ${mother.number} (зеркало держится с обеих сторон)`, userName: actor?.name || 'Система' } as any)
+  return { ...r, viaMother: mother.number }
 }
 
 // Создать расходную накладную (продажа): проводка = документ + строки +
