@@ -37,6 +37,27 @@ export async function insertDocumentPosting(doc: NewDoc, lines: NewLine[], moves
 }
 
 // Заказчик(и) приходной = клиенты продаж, под которые закуплено (doc_links → продажи → контрагент).
+// ЗАКАЗЧИК ПО СТРОКАМ приходной (просьба владельца 30.11.2026: «под позицией пиши заказчика — путаюсь, какой
+// товар кому ушёл»). Порядок: продажи, списавшие товар из этой партии (doc_links, с кол-вом) → заявки автозакупа
+// под этот закуп (procurement_links) → заказчик карточки-основания. Ключ — id строки.
+export async function lineCustomers(docId: string): Promise<Record<string, string>> {
+  const rows = await sqlClient`
+    select l.id::text lid,
+      (select string_agg(x.nm || ' ' || trim(to_char(x.q, 'FM999999990.###')), ', ' order by x.q desc) from (
+         select coalesce(c.name, '—') nm, sum(dl.qty) q from doc_links dl join documents sd on sd.id = dl.sale_doc_id
+         left join contragents c on c.id = sd.contragent_id
+         where dl.purchase_doc_id = l.document_id and dl.product_id = l.product_id and sd.status <> 'cancelled' group by 1) x) sold,
+      (select string_agg(distinct coalesce(c.name, so.from_name), ', ') from documents d
+         join procurement_links pl on pl.purchase_card_id = d.source_order_id and (pl.product_id = l.product_id)
+         join orders so on so.id = pl.sale_card_id left join contragents c on c.id = so.contact_id
+         where d.id = l.document_id) planned,
+      (select c.name from documents d join orders o on o.id = d.source_order_id join contragents c on c.id = o.contact_id where d.id = l.document_id) card
+    from document_lines l where l.document_id = ${docId}` as unknown as Array<{ lid: string; sold: string | null; planned: string | null; card: string | null }>
+  const out: Record<string, string> = {}
+  for (const r of rows) { const v = r.sold ? 'ушло: ' + r.sold : r.planned ? 'для: ' + r.planned : r.card ? 'для: ' + r.card : ''; if (v) out[r.lid] = v }
+  return out
+}
+
 export async function linkedSaleCustomers(docId: string): Promise<string> {
   // Зеркальная приходная (основание — карточка-продажа): заказчик = получатель продажи.
   const mir = await sqlClient`

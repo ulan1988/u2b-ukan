@@ -292,7 +292,8 @@ export async function getDocument(id: string) {
   // Дочерние накладные филиалов (дерево parent_doc_id) — для кнопки «Применить всем».
   const children = await docRepo.childDocsWithOrg(id)
   const history = await docRepo.listDocHistory(id)
-  return { doc, lines, contragent: contragent || null, warehouse: warehouse || null, customer, supplier, cost, children, history }
+  const lineCustomers = doc.type === 'purchase' ? await docRepo.lineCustomers(id) : {}
+  return { doc, lines, contragent: contragent || null, warehouse: warehouse || null, customer, supplier, cost, children, history, lineCustomers }
 }
 
 // Правка накладной: «бумажные» поля шапки + цена/ед./коммент строк (кол-во/склад — отдельно).

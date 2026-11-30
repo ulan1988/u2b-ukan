@@ -710,7 +710,10 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                                     title="Заменить товар — ошиблись номенклатурой. Склад, себестоимость и связанные накладные переставятся"
                                     style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#7a3aaa', fontSize: 13, lineHeight: 1, padding: 0 }}>✎</button>}
                                 </div>
-                                {(l as any).sourcePosId && <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: '#a89f92' }}>{(l as any).sourcePosId}</div>}
+                                {/* Под товаром — КОМУ ушёл (приходная): заказчик по связям партии, иначе по заявке автозакупа. Номер позиции — в подсказке. */}
+                                {data?.lineCustomers?.[l.id]
+                                  ? <div title={(l as any).sourcePosId || ''} style={{ fontSize: 11.5, color: '#5b3fa8', fontWeight: 600, marginTop: 1 }}>👤 {data.lineCustomers[l.id]}</div>
+                                  : (l as any).sourcePosId && <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: '#a89f92' }}>{(l as any).sourcePosId}</div>}
                               </td>
                               <td style={{ padding: '6px 4px', textAlign: 'right', width: 76 }}>
                                 <input data-line-qty={l.productId} onKeyDown={enterTo(`input[data-line-amt="${l.productId}"]`)} style={{ ...inp, padding: '4px 6px', textAlign: 'right' }} type="number" step="any" value={l.qty || ''} placeholder="0"
