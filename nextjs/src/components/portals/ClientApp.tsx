@@ -20,6 +20,8 @@ import { listProjectsByClient, reconcile, fetchRefs } from '@/lib/api/refs'
 import { listNotifications, markRead } from '@/lib/api/notifications'
 import { logout } from '@/lib/api/auth'
 import { useLiveData } from '@/lib/live'
+import CopyIcon from '@/components/CopyIcon'
+import { copyText } from '@/lib/copyText'
 
 const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
@@ -96,6 +98,13 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
   const [newProject, setNewProject] = useState('')          // проект новой заявки
   const [projData, setProjData] = useState<any>(null)       // акт сверки по проектам (анализ)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  // КОПИРОВАТЬ КАРТОЧКУ (просьба владельца 30.11.2026, как у логиста): номер · дата, нумерованные позиции с кол-вом — сразу в WhatsApp.
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  async function copyCard(o: any) {
+    const ps = (o.positions || []) as any[]
+    const text = [o.id + ' · ' + fmtDate(o.createdAt), ...ps.map((p, i) => (i + 1) + '. ' + (p.name1c || p.oral || '') + ' — ' + Number(p.qty) + ' ' + (p.unit || 'шт')), 'Всего позиций: ' + ps.length].join(String.fromCharCode(10))
+    if (await copyText(text)) { setCopiedId(o.id); setTimeout(() => setCopiedId(c => (c === o.id ? null : c)), 1500) }
+  }
   const [toast, setToast] = useState('')
   const [newText, setNewText] = useState(''); const [newDeadline, setNewDeadline] = useState(''); const [newLoading, setNewLoading] = useState(false)
   const [newResult, setNewResult] = useState<any>(null)
@@ -232,6 +241,9 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                           <StatusBadge status={o.status} />
                           {o.isChanged && <span style={{ fontSize: 12, background: '#fff0ea', color: '#c0532a', padding: '1px 8px', borderRadius: 20, fontWeight: 600 }}>ИЗМЕНЕНИЕ</span>}
                           <span style={{ marginLeft: 'auto', fontSize: 13, color: '#5f5952' }}>{fmtDate(o.createdAt)}</span>
+                          {(o.positions || []).length > 0 && <button type="button" title="Скопировать карточку с позициями" onClick={e => { e.stopPropagation(); copyCard(o) }}
+                            style={{ border: '1px solid #e6e2dc', background: copiedId === o.id ? '#eaf7ef' : '#fff', color: copiedId === o.id ? '#1f7a4d' : '#7a7368', borderRadius: 7, padding: '4px 6px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontFamily: 'inherit' }}>
+                            <CopyIcon size={14} />{copiedId === o.id && 'скопировано'}</button>}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: (o.positions || []).length > 0 ? 10 : 0 }}>
                           {o.deadline && <span style={{ fontSize: 13, color: '#5f5952' }}>до {fmtDate(o.deadline)}</span>}

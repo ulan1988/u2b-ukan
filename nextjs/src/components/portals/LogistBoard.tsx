@@ -16,6 +16,7 @@ import LogistStock from './LogistStock'
 import LogistShift from './LogistShift'
 import LogistHistory from './LogistHistory'
 import InstallApp from './InstallApp'
+import CopyIcon from '@/components/CopyIcon'
 import type { Session } from '@/lib/auth'
 
 // done — позиция уже проведена (с сервера). Отметка «⏸ отложено» живёт отдельно (состояние hold по id позиции,
@@ -145,7 +146,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
         t.select(); document.execCommand('copy'); document.body.removeChild(t)
       } catch { say('⚠ не удалось скопировать'); return }
     }
-    say('📋 скопировано: ' + what)
+    say('✓ скопировано: ' + what)
   }
   const posLine = (it: Item) => it.n + ' — ' + fact(it) + ' ' + (it.u || 'шт')
   const cardText = (c: Card) => [
@@ -319,7 +320,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                         <div className="c1">
                           <span className="code">{c.code}</span><span>· {c.time}</span>
                           <button className="cp" title="Скопировать карточку с позициями"
-                            onClick={e => { e.stopPropagation(); copy(cardText(c), c.code) }}>📋</button>
+                            onClick={e => { e.stopPropagation(); copy(cardText(c), c.code) }}><CopyIcon size={14} /></button>
                           {c.note && !isOpen && <span className="hasnote" title={c.note}>💬</span>}
                           {c.who && <span style={{ marginLeft: 'auto' }}>{c.who}</span>}
                           {isOpen && !ro && (
