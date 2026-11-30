@@ -254,6 +254,9 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     if (!sid || t !== 'purchase') { setSupPr({}); return }
     supplierPrices(sid).then(m => setSupPr(m || {})).catch(() => setSupPr({}))
   }, [f.contragentId, data?.doc?.type]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Какую колонку прайса обновляет кнопка в РАСХОДНОЙ — по типу цены ПОКУПАТЕЛЯ накладной (его карточка контрагента):
+  // оптовый → «Опт», розничный → «Розница», спец → «Спец» (правило владельца 30.11.2026). Тип виден на самой кнопке.
+  const ptLabel = buyerPT === 'opt' ? 'опт' : buyerPT === 'spec' ? 'спец' : 'розница'
   const hintPrice = (l: any) => {
     const pr = products.find((x: any) => x.id === l.productId); if (!pr) return 0
     const v = isSale ? (priceByType(pr, buyerPT) || 0) : (supPr[String(l.productId)] || 0)
@@ -268,7 +271,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     const org = data?.doc?.orgId || newOrgId; if (!priceDiffs.length || busy) return
     const field = buyerPT === 'opt' ? 'priceOpt' : buyerPT === 'spec' ? 'priceSpec' : 'priceRetail'
     const supName = data?.contragent?.name || 'поставщика'
-    const what = !isSale ? 'закуп у «' + supName + '»' : 'цену продажи (' + (buyerPT === 'opt' ? 'опт' : buyerPT === 'spec' ? 'спец' : 'розница') + ')'
+    const buyerName = data?.contragent?.name || 'покупателя'
+    const what = !isSale ? 'закуп у «' + supName + '»' : 'цену продажи — ' + ptLabel + ' (тип цены покупателя «' + buyerName + '»)'
     const last = new Map<string, any>(); for (const l of priceDiffs) last.set(String(l.productId), l)   // товар дважды — берём последнюю строку
     const list = Array.from(last.values())
     const NL = String.fromCharCode(10)
@@ -698,8 +702,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                   <button onClick={addBlock} style={{ padding: '6px 12px', borderRadius: 8, border: '1.5px dashed #b79bd6', background: '#faf5ff', color: '#7a3aaa', cursor: 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>＋ Блок (накладная поставщика)</button>
                   {blocks.length > 0 && <span style={{ fontSize: 12, color: COLORS.textMuted }}>Перетаскивай строки за ⠿ между блоками</span>}
-                  {priceDiffs.length > 0 && <button onClick={pushPrices} disabled={busy} title={isSale ? 'Записать цены этих строк в прайс своей организации (тип цены покупателя)' : 'Записать цены этих строк закупом в номенклатуру — в следующий раз подставятся они'}
-                    style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 8, border: '1.5px solid #cfe3d6', background: '#f1faf4', color: '#1f7a4d', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>💰 {isSale ? 'Обновить цены в номенклатуре' : 'Обновить цены поставщика'} · {new Set(priceDiffs.map((l: any) => String(l.productId))).size}</button>}
+                  {priceDiffs.length > 0 && <button onClick={pushPrices} disabled={busy} title={isSale ? 'Записать цены этих строк в колонку «' + ptLabel + '» прайса своей организации — по типу цены покупателя накладной' : 'Записать цены этих строк закупом в номенклатуру — в следующий раз подставятся они'}
+                    style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 8, border: '1.5px solid #cfe3d6', background: '#f1faf4', color: '#1f7a4d', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>💰 {isSale ? 'Обновить цену «' + ptLabel + '» в номенклатуре' : 'Обновить цены поставщика'} · {new Set(priceDiffs.map((l: any) => String(l.productId))).size}</button>}
                 </div>
                 {(blocks.length ? ['', ...blocks] : ['']).map(bn => {
                   const gl = lines.filter(l => (l.block || '') === bn)
