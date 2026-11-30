@@ -64,6 +64,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   const [dragId, setDragId] = useState<string | null>(null)   // перетаскиваемая строка
   const [busy, setBusy] = useState(false)
   const [flash, setFlash] = useState('')
+  const [showHist, setShowHist] = useState(false)   // журнал правок свёрнут по умолчанию
+  const [histAll, setHistAll] = useState(false)
   const [returning, setReturning] = useState(false)
   // ОБЪЕДИНЕНИЕ ПРИХОДНЫХ: поставщик привёз одной накладной, а приходов у нас несколько.
   const [merging, setMerging] = useState(false)
@@ -625,13 +627,19 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
 
             {/* Журнал правок — кто и что менял (в т.ч. централизованная рассылка). */}
             {(data?.history || []).length > 0 && (
-              <div style={{ margin: '0 20px 10px', background: '#faf8f6', borderRadius: 10, padding: '8px 12px' }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#5f5952', marginBottom: 4, letterSpacing: '.03em' }}>ИСТОРИЯ ПРАВОК</div>
-                {(data.history as any[]).slice(0, 6).map((h: any) => (
+              // СВЁРНУТО ПО УМОЛЧАНИЮ (просьба владельца 30.11.2026): журнал занимал полэкрана над товарами.
+              // Кнопка «▸ История правок · N» видна всегда; раскрыл — последние 6 записей, «показать все» — весь журнал.
+              <div style={{ margin: '0 20px 10px', background: '#faf8f6', borderRadius: 10, padding: showHist ? '8px 12px' : '0' }}>
+                <button type="button" onClick={() => setShowHist(v => !v)} style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'none', cursor: 'pointer', padding: showHist ? '0 0 4px' : '8px 12px', fontFamily: 'inherit', fontSize: 11, fontWeight: 700, color: '#5f5952', letterSpacing: '.03em', textAlign: 'left' }}>
+                  <span>{showHist ? '▾' : '▸'}</span> ИСТОРИЯ ПРАВОК · {(data.history as any[]).length}
+                  {!showHist && <span style={{ fontWeight: 500, letterSpacing: 0, color: COLORS.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>— {fmtDate((data.history as any[])[0].createdAt)} · {(data.history as any[])[0].userName}</span>}
+                </button>
+                {showHist && (data.history as any[]).slice(0, histAll ? 1000 : 6).map((h: any) => (
                   <div key={h.id} style={{ fontSize: 12, color: COLORS.textMuted, padding: '2px 0' }}>
                     <span style={{ fontFamily: 'Consolas, monospace' }}>{fmtDate(h.createdAt)}</span> · {h.userName} — {h.detail}
                   </div>
                 ))}
+                {showHist && !histAll && (data.history as any[]).length > 6 && <button type="button" onClick={() => setHistAll(true)} style={{ border: 'none', background: 'none', color: '#5b3fa8', cursor: 'pointer', fontSize: 12, padding: '2px 0', fontFamily: 'inherit' }}>показать все ({(data.history as any[]).length})</button>}
               </div>
             )}
 
