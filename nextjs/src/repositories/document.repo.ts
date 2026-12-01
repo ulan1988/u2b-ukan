@@ -104,6 +104,16 @@ export async function docCost(docId: string): Promise<number> {
   return Number(r[0]?.cost || 0)
 }
 
+// Приходные СВОЕГО закупа продажи: мать прямого заказа (parent_card_id) и закупы автозакупа (procurement_links).
+export async function purchaseDocsOfSaleCard(saleCardId: string): Promise<string[]> {
+  const rows = await sqlClient`
+    select d.id::text id from documents d
+    where d.type = 'purchase' and d.status <> 'cancelled' and d.source_order_id in (
+      select o.parent_card_id from orders o where o.id = ${saleCardId} and o.parent_card_id is not null
+      union select pl.purchase_card_id from procurement_links pl where pl.sale_card_id = ${saleCardId})` as unknown as Array<{ id: string }>
+  return rows.map(r => r.id)
+}
+
 // Партии закупа по товару (FIFO: старые первыми) с остатком к списанию и ценой закупа.
 export async function purchaseLots(orgId: string, productId: string) {
   return sqlClient`

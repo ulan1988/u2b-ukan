@@ -643,7 +643,9 @@ export async function createSale(input: CreateSaleInput & { number?: string }) {
 
   // FIFO: связываем продажу с партиями закупа (для себестоимости/маржи и цепочки).
   const links: { id: string; purchaseDocId: string; saleDocId: string; productId: string; qty: string }[] = []
-  const chainIds = [(input as any).parentDocId, (input as any).originDocId].filter(Boolean).map(String)
+  // lotFirst — приходные СВОЕГО закупа (прямой заказ ЗКП → ПРД, автозакуп ЗП → ПР): продажа под закуп берёт
+  // именно его партию (правило владельца 01.12.2026), в документ это поле не пишется.
+  const chainIds = [(input as any).parentDocId, (input as any).originDocId, ...(((input as any).lotFirst as string[]) || [])].filter(Boolean).map(String)
   for (const l of input.lines) {
     // Сквозная строка (drop-ship) к складу не относится: товар шёл мимо нас, себестоимость —
     // это закуп у поставщика в самой строке, а не партия нашего прихода. Иначе такая продажа

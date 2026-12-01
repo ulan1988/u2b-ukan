@@ -119,7 +119,11 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
     // ПРОДАЖА: заказчику ОДНА расходная на все строки (реальный долг). По сквозным строкам
     // склад не трогается (флаг transit у строки), по обычным — списывается.
     const clientLines = withProd.map(p => mkLine(p, Number(p.price) || 0, isTransit(p)))
-    const input: any = { orgId: o.orgId, contragentId, warehouseId: wh.id, lines: clientLines, date: acceptDate, sourceOrderId: o.id, projectId, comment: `Из заявки ${o.id}`, noStock: false, discountSum: Number((o as any).discountSum) || 0, transit: clientLines.length > 0 && clientLines.every(l => l.transit), transitAgent }
+    // ПРОДАЖА ПОД ЗАКУП БЕРЁТ ПАРТИЮ СВОЕГО ЗАКУПА (правило владельца 01.12.2026): иначе по общей очереди она
+    // списывала самую старую партию, а партию своего закупа потом «забирали» чужие продажи — и под строкой
+    // приходной стоял не тот заказчик.
+    const lotFirst = await docRepo.purchaseDocsOfSaleCard(o.id).catch(() => [] as string[])
+    const input: any = { orgId: o.orgId, contragentId, warehouseId: wh.id, lines: clientLines, date: acceptDate, sourceOrderId: o.id, projectId, lotFirst, comment: `Из заявки ${o.id}`, noStock: false, discountSum: Number((o as any).discountSum) || 0, transit: clientLines.length > 0 && clientLines.every(l => l.transit), transitAgent }
     mainDoc = await docSvc.createSale(input); numbers.push(mainDoc.number)
     // СКВОЗНАЯ ПРОДАЖА ФИЛИАЛУ ТОЖЕ ЗЕРКАЛИТСЯ (правило владельца 20.11.2026). «Мимо склада» —
     // это про НАШ склад: товар едет от поставщика прямо покупателю. Если покупатель — наш
