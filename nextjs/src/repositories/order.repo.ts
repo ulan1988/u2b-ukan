@@ -139,6 +139,10 @@ export const listByScreen = (orgId: string, screen: string) =>
   db.select().from(orders).where(and(eq(orders.orgId, orgId), eq(orders.screen, screen)))
     .orderBy(desc(orders.createdAt))
 
+// Заказы, которые кабинет оформил САМ в чужую книгу (кабинет филиала «＋ Новый» → головному): для его «Исходящих».
+export const listByFromIdOutsideOrg = (userId: string, orgId: string) =>
+  db.select().from(orders).where(and(eq(orders.fromId, userId), ne(orders.orgId, orgId))).orderBy(desc(orders.createdAt))
+
 export const listByOrg = (orgId: string) =>
   db.select().from(orders).where(eq(orders.orgId, orgId)).orderBy(desc(orders.createdAt))
 

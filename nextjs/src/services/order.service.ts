@@ -554,7 +554,7 @@ export async function listOrders(orgId: string, screen?: string) {
 // своей организации. Так поставщик-филиал получает карточку к себе.
 // target — филиал «от имени» (resolveTarget): {name, orgId}. Так админ видит кабинет филиала
 // именно как этот филиал (его орг + его карточки), а не под своей HQ-сессией.
-export async function listForBranch(target: { name: string; orgId: string; contragentId?: string | null }) {
+export async function listForBranch(target: { id?: string; name: string; orgId: string; contragentId?: string | null }) {
   const ids = new Set<string>(await repo.orderIdsBySupplierName(target.name))
   // Карточки, где поставщик = контрагент-владелец кабинета (надёжнее имени).
   if (target.contragentId) for (const id of await repo.orderIdsBySupplierId(target.contragentId)) ids.add(id)
@@ -565,6 +565,9 @@ export async function listForBranch(target: { name: string; orgId: string; contr
   // Карточки СВОЕЙ орг (прямые заказы мастера, продажи магазина) — видны целиком.
   const own = new Set<string>()
   if (org && org.kind !== 'hq') for (const o of await repo.listByOrg(target.orgId)) { own.add(o.id); ids.add(o.id) }
+  // ЗАКАЗЫ, КОТОРЫЕ КАБИНЕТ ОФОРМИЛ САМ («＋ Новый» → в книгу головного) — для вкладки «Исходящие» (правило владельца
+  // 01.12.2026). Видны целиком: это его собственный заказ.
+  if (target.id && org && org.kind !== 'hq') for (const o of await repo.listByFromIdOutsideOrg(target.id, target.orgId)) { own.add(o.id); ids.add(o.id) }
   const rows = await withPositions(await repo.ordersByIds(Array.from(ids)))
 
   // В ЧУЖОЙ карточке (книга головного) филиал видит ТОЛЬКО СВОИ позиции — те, где он поставщик.

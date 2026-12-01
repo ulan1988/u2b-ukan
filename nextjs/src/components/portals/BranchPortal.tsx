@@ -179,7 +179,10 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   // (касса, отправлено). Иначе карточка, заведённая задним числом или вчера, пропадала со
   // стола мастера — её нельзя было ни принять, ни оплатить.
   // Заказ на производство: карточка с позицией плеча-1 (филиал = изготовитель/поставщик), ещё не переданная логисту.
-  const isProd = (o: any) => (o.positions || []).some((p: any) => Number(p.leg) === 1)
+  // МОЯ ЗАЯВКА: кабинет сам оформил заказ в чужую книгу («＋ Новый» → головному). Это исходящий заказ Нипы, а не
+  // заказ ей: в «Заказы на производство», стол мастера и звонок он не попадает — только во вкладку «Исходящие».
+  const isMyRequest = (o: any) => o.fromId === user.id && o.orgId !== user.orgId
+  const isProd = (o: any) => !isMyRequest(o) && (o.positions || []).some((p: any) => Number(p.leg) === 1)
   const notClosed = (o: any) => !['bookkeeping', 'archive'].includes(o.screen)
   // Этап мастера живёт в prodPhase: '' → accepted (Принял) → working (В работе) → ready (Готов к доставке) → sent (Отправлено).
   const phase = (o: any) => o.prodPhase || ''
@@ -216,7 +219,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   const sentOut = orders.filter(o => (isProd(o) || isZK(o)) && !o.isCancelled && phase(o) === 'sent' && inDate(o))
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
   const sold = [...kassaDone, ...sentOut]   // совместимость: пустой экран — когда нет ни работы, ни продаж
-  const incoming = orders.filter(o => ['incoming', 'reception'].includes(o.screen) && !o.isCancelled && !isProd(o) && !isZK(o))
+  const incoming = orders.filter(o => ['incoming', 'reception'].includes(o.screen) && !o.isCancelled && !isProd(o) && !isZK(o) && !isMyRequest(o))
   // Для филиала входящее = заказы на производство: объединяем в одну вкладку (без дубля «Входящие»).
   const prodQueue = [...production, ...incoming].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
   // 📞 ЗВОНОК О НОВОМ ЗАКАЗЕ (правило владельца 28.11.2026): все ещё не принятые карточки «Заказов на производство»,
@@ -249,9 +252,14 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   }, [loading, orders.length]) // eslint-disable-line react-hooks/exhaustive-deps
   // Исходящие филиала — только НЕ плечо-производство (leg 1). Полностью отправленная карточка (все
   // позиции → логисту, leg=2, screen=outgoing) сюда попадает; частично-отправленная — ещё в «Производстве».
-  const outgoing = orders.filter(o => ['outgoing', 'accounting', 'bookkeeping'].includes(o.screen) && !o.isCancelled && !isProd(o))
+  // «ИСХОДЯЩИЕ» = ЗАКАЗЫ, КОТОРЫЕ НИПА ОФОРМИЛА САМА (правило владельца 01.12.2026: «нажал ＋, заказал товар — это и
+  // должно быть в исходящих»). Незакрытые видны всегда, проведённые — за выбранный период сверху. Раньше тут были
+  // её же отправленные изделия (они и так видны на столе мастера в «Отправлено» / «Касса Нипы»).
+  const myOpen = (o: any) => !['bookkeeping', 'archive'].includes(o.screen)
+  const outgoing = orders.filter(o => isMyRequest(o) && !o.isCancelled && (myOpen(o) || inDate(o)))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
   // Бейдж PWA: входящие + заказы на производство + производство (без фильтра по дате).
-  const badgeCount = orders.filter(o => !o.isCancelled && ((isProd(o) && notClosed(o)) || ['incoming', 'reception'].includes(o.screen))).length
+  const badgeCount = orders.filter(o => !o.isCancelled && !isMyRequest(o) && ((isProd(o) && notClosed(o)) || ['incoming', 'reception'].includes(o.screen))).length
 
   async function openOrder(id: string) {
     if (selected === id) { setSelected(null); return }
@@ -918,7 +926,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
       </div>
 
       <div className="bp-rail">
-        {[{ key: 'produce' as Tab, icon: '🛠️', label: 'Производство', badge: inWork.length }, { key: 'production' as Tab, icon: '📋', label: 'Заказы на производство', badge: prodQueue.length }, { key: 'spec' as Tab, icon: '🏭', label: 'Произв. проект', badge: specProjects.filter((sp: any) => sp.remaining > 0).length }, { key: 'sheets' as Tab, icon: '📄', label: 'Листы', badge: 0 }, { key: 'out' as Tab, icon: '📤', label: 'Исходящие', badge: outgoing.length }, { key: 'new' as Tab, icon: '➕', label: 'Новый', badge: 0 }].map(({ key, icon, label, badge }) => {
+        {[{ key: 'produce' as Tab, icon: '🛠️', label: 'Производство', badge: inWork.length }, { key: 'production' as Tab, icon: '📋', label: 'Заказы на производство', badge: prodQueue.length }, { key: 'spec' as Tab, icon: '🏭', label: 'Произв. проект', badge: specProjects.filter((sp: any) => sp.remaining > 0).length }, { key: 'sheets' as Tab, icon: '📄', label: 'Листы', badge: 0 }, { key: 'out' as Tab, icon: '📤', label: 'Исходящие', badge: outgoing.filter(myOpen).length }, { key: 'new' as Tab, icon: '➕', label: 'Новый', badge: 0 }].map(({ key, icon, label, badge }) => {
           const active = tab === key
           return <button key={key} onClick={() => setTab(key)} title={label} className={'bp-rail-btn' + (active ? ' on' : '')}><span className="bp-rail-ic">{icon}</span><span className="bp-rail-lbl">{label}</span>{badge > 0 && <span style={{ position: 'absolute', top: -3, right: -3, background: active ? '#fff' : PRIMARY, color: active ? PRIMARY : '#fff', fontSize: 11, fontWeight: 800, padding: '1px 5px', borderRadius: 10, minWidth: 16, textAlign: 'center' }}>{badge}</span>}</button>
         })}
