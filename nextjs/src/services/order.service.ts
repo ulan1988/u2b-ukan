@@ -1312,12 +1312,20 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   const saleIds = cards.filter((c: any) => c.kind === 'sale').map((c: any) => c.id)
   const purchaseIds = cards.filter((c: any) => c.kind === 'purchase').map((c: any) => c.id)
   const procRepo = await import('../repositories/procurement.repo')
-  const [names, creators, waitPos, byPurchase] = await Promise.all([
+  const [names, creators, waitPos, byPurchase, rcpRows] = await Promise.all([
     refsRepo.contragentNamesByIds(Array.from(new Set([...supIds, ...cIds]))),
     repo.cardCreators(cards.map((c: any) => c.id)),
     saleIds.length ? procRepo.positionsWaitingProcure(saleIds) : Promise.resolve(new Set<string>()),
     purchaseIds.length ? procRepo.clientsByPurchase(purchaseIds) : Promise.resolve(new Map<string, string[]>()),
+    repo.recipientsByPurchases(purchaseIds),
   ])
+  // ЗАКАЗЧИК ЗАКУПА — ПО ПОЗИЦИЯМ (правка 01.12.2026). Автозакуп собирает ОДИН закуп из заявок разных заказчиков
+  // (ЗП-0082: Кристалл + Нипа), а доска режет его на куски по поставщикам. Подпись «от» бралась одна на всю карточку
+  // («Магазин Кристалл +1») — и на куске с листом, который заказала Нипа, стоял Кристалл. Теперь у каждого куска —
+  // заказчики ИМЕННО его позиций (связь закуп → заявка по товару), а в строке — чей это товар.
+  const rcpByPos = new Map<string, string[]>()
+  for (const r of rcpRows as any[]) { if (!r.name) continue; const k = `${r.cardId}::${String(r.product || '').trim().toLowerCase()}`; const a = rcpByPos.get(k) || []; if (!a.includes(r.name)) a.push(r.name); rcpByPos.set(k, a) }
+  const rcpOf = (o: any, p: any): string[] => (o.kind === 'purchase' && !o.contactId ? rcpByPos.get(`${o.id}::${(p.name1c || p.oral || '').trim().toLowerCase()}`) || [] : [])
   const supName = (id: any) => (id ? names[id as string] || '' : '')
   const key = (cardId: string, p: any) => `${cardId}::${(p.name1c || p.oral || '').trim().toLowerCase()}`
 
@@ -1344,13 +1352,19 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   const hasChild = new Set(cards.map((c: any) => c.parentCardId).filter(Boolean) as string[])
   const cols = new Map<string, any>()
   const out: any[] = []
-  const put = (col: string, o: any, poss: any[], extra: any = {}) => out.push({
+  const put = (col: string, o: any, poss: any[], extra: any = {}) => {
+    const mine = Array.from(new Set(poss.flatMap(p => rcpOf(o, p))))   // заказчики позиций этого куска
+    const client = mine.length ? `${mine[0]}${mine.length > 1 ? ` +${mine.length - 1}` : ''}` : String(o.clientName || o.fromName || 'Центр-Склад').trim()
+    const all = Array.from(new Set((o.positions || []).flatMap((p: any) => rcpOf(o, p))))
+    out.push({
     id: slug(o.id + col), col, code: o.id, k: o.kind === 'purchase' ? 'buy' : 'sell',
-    client: String(o.clientName || o.fromName || 'Центр-Склад').trim(), who: o.createdBy || '',
+    client, who: o.createdBy || '',
     // Комментарий заявки (его пишут в Приёмке) логист раньше не видел совсем —
     // а там «позвонить перед выездом», «забрать у ворот» и прочее по делу.
     time: hhmm(o.createdAt), pay: o.payment || '', note: noteOf(o),
-    items: poss.map(item), ...extra })
+    // r — чей товар в строке: показываем, когда у закупа больше одного заказчика
+    items: poss.map(p => ({ ...item(p), r: all.length > 1 ? rcpOf(o, p).join(', ') || undefined : undefined })), ...extra })
+  }
 
   for (const o of cards as any[]) {
     // Заказчик: контрагент карточки, у закупа — заказчики связанных заявок.
