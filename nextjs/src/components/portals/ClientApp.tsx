@@ -282,15 +282,16 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                               {o.positions.map((p: any) => {
                                 const canEdit = canEditCard && editCard === o.id && p.status !== 'Доставлено'; const q = editQty[p.id]; const changed = q !== undefined && q !== String(p.qty)
                                 return (
-                                  <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid #f1efec' }}>
-                                    <span style={{ fontSize: 14, display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}><RalDot code={extractRal(p.name1c || p.oral)} size={13} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name1c || p.oral}</span></span>
-                                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
+                                  <div key={p.id} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 0', borderBottom: '1px solid #f1efec' }}>
+                                    {/* НАЗВАНИЕ ЦЕЛИКОМ (правило владельца 01.12.2026): раньше резалось «Угол желоба 801…» — не прочитать, что заказали */}
+                                    <span style={{ fontSize: 14.5, fontWeight: 600, color: '#26231f', display: 'flex', alignItems: 'flex-start', gap: 7, minWidth: 0, flex: '1 1 170px' }}><span style={{ flexShrink: 0, marginTop: 3 }}><RalDot code={extractRal(p.name1c || p.oral)} size={13} /></span><span style={{ flex: 1, minWidth: 0, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{p.name1c || p.oral}</span></span>
+                                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0, marginLeft: 'auto' }}>
                                       {canEdit ? <>
                                         <input value={q ?? String(Number(p.qty))} inputMode="decimal" onChange={e => setEditQty(prev => ({ ...prev, [p.id]: e.target.value.replace(/[^0-9.,]/g, '') }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: `1.5px solid ${changed ? '#d4613a' : '#e6e2dc'}`, fontSize: 13, textAlign: 'right', fontFamily: 'inherit' }} />
                                         <span style={{ fontSize: 13, color: '#5f5952' }}>{p.unit}</span>
                                         {changed && <button onClick={() => saveQty(o.id, p.id, q)} disabled={savingPos} style={{ border: 'none', background: '#d4613a', color: '#fff', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✓</button>}
                                         <button title="убрать позицию" onClick={() => removePos(o.id, p)} disabled={savingPos} style={{ border: '1.5px solid #f3d6d6', background: '#fff', color: '#c1121c', borderRadius: 6, padding: '3px 7px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit' }}>🗑</button>
-                                      </> : <span style={{ fontSize: 13, color: '#5f5952' }}>{Number(p.qty)} {p.unit}</span>}
+                                      </> : <span style={{ fontSize: 14, fontWeight: 800, color: '#26231f', whiteSpace: 'nowrap' }}>{Number(p.qty)} {p.unit}</span>}
                                       <StatusBadge status={p.status} />
                                     </div>
                                   </div>
