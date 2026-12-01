@@ -15,7 +15,7 @@ import AppBadge from '@/components/AppBadge'
 import PushSetup from '@/components/PushSetup'
 import FinanceView from '@/components/portals/FinanceView'
 import ContragentPicker from '@/components/ContragentPicker'
-import { clientOrders, createClientOrder, updatePosition, addPosition, listMessages, sendMessage, clientDocs, acceptClientDoc, updateCard } from '@/lib/api/orders'
+import { clientOrders, createClientOrder, updatePosition, addPosition, deletePosition, listMessages, sendMessage, clientDocs, acceptClientDoc, updateCard } from '@/lib/api/orders'
 import { listProjectsByClient, reconcile, fetchRefs } from '@/lib/api/refs'
 import { listNotifications, markRead } from '@/lib/api/notifications'
 import { logout } from '@/lib/api/auth'
@@ -110,6 +110,9 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
   const [newResult, setNewResult] = useState<any>(null)
   const [catalogPos, setCatalogPos] = useState<PickedPos[]>([]); const [showCatalog, setShowCatalog] = useState(false)
   const [period, setPeriod] = useState<Period>('today'); const [day, setDay] = useState('')   // по умолчанию — сегодня
+  // ✏️ РЕЖИМ ПРАВКИ КАРТОЧКИ (правило владельца 01.12.2026, для всех кабинетов, которые заказывают нам): по кнопке
+  // «Изменить карточку» — кол-во, 🗑 удалить позицию, ＋ товар из каталога; «✓ Готово» закрывает режим.
+  const [editCard, setEditCard] = useState<string | null>(null)
   const [editQty, setEditQty] = useState<Record<string, string>>({}); const [addCatalogFor, setAddCatalogFor] = useState<string | null>(null); const [savingPos, setSavingPos] = useState(false)
   const [chat, setChat] = useState<Record<string, any[]>>({}); const [msg, setMsg] = useState('')
   const [behalf, setBehalf] = useState('')   // «от имени заказчика» (contactId) — в кассе филиала
@@ -136,7 +139,7 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
     const r: any = await acceptClientDoc(id, viewAs ? user.id : undefined)
     if (r?.ok) { setToast('✓ Принято'); await load() } else setToast('⚠ ' + (r?.error || 'Не удалось принять'))
   }
-  const pausedRef = useRef(false); pausedRef.current = (tab === 'new' && !newResult) || addCatalogFor !== null || Object.keys(editQty).length > 0
+  const pausedRef = useRef(false); pausedRef.current = (tab === 'new' && !newResult) || addCatalogFor !== null || Object.keys(editQty).length > 0 || editCard !== null
   useLiveData(() => { if (!pausedRef.current) load() }, [])
   useEffect(() => { if (tab === 'new') setNewDeadline(d => d || todayLocal()) }, [tab])
   // Проекты клиента — грузим, если у него есть контрагент (у кого создали проект → вкладка появится).
@@ -168,6 +171,12 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
     setAddCatalogFor(null); if (!items.length) return
     for (const it of items) await addPosition(orderId, { name1c: it.name1c || '', oral: it.oral, qty: it.qty, unit: it.unit, widthCm: it.widthCm })
     await load(); setToast(`✓ Добавлено: ${items.length}`)
+  }
+  async function removePos(orderId: string, p: any) {
+    if (!confirm(`Убрать «${p.name1c || p.oral}» из заявки ${orderId}?`)) return
+    setSavingPos(true); const r = await deletePosition(orderId, p.id); setSavingPos(false)
+    if (!r.ok) { setToast('⚠ Нельзя убрать последнюю позицию — тогда отмените заявку целиком'); return }
+    await load(); setToast('🗑 Позиция убрана')
   }
   async function handleNewOrder(target: 'head' | 'producer' = 'head', e?: React.FormEvent) {
     e?.preventDefault()
@@ -264,9 +273,14 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                               </div>
                             )}
                             {(o.positions || []).length > 0 && <>
-                              <div style={{ fontSize: 13, fontWeight: 600, color: '#5f5952', marginBottom: 8 }}>ПОЗИЦИИ</div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                                <span style={{ fontSize: 13, fontWeight: 600, color: '#5f5952' }}>ПОЗИЦИИ</span>
+                                {canEditCard && (editCard === o.id
+                                  ? <button data-edit-done onClick={() => { setEditCard(null); setEditQty({}) }} style={{ marginLeft: 'auto', border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 8, padding: '6px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✓ Готово</button>
+                                  : <button data-edit-card onClick={() => setEditCard(o.id)} style={{ marginLeft: 'auto', border: '1.5px solid #d4613a', background: '#fff', color: '#d4613a', borderRadius: 8, padding: '6px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✏️ Изменить карточку</button>)}
+                              </div>
                               {o.positions.map((p: any) => {
-                                const canEdit = canEditCard && p.status !== 'Доставлено'; const q = editQty[p.id]; const changed = q !== undefined && q !== String(p.qty)
+                                const canEdit = canEditCard && editCard === o.id && p.status !== 'Доставлено'; const q = editQty[p.id]; const changed = q !== undefined && q !== String(p.qty)
                                 return (
                                   <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid #f1efec' }}>
                                     <span style={{ fontSize: 14, display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}><RalDot code={extractRal(p.name1c || p.oral)} size={13} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name1c || p.oral}</span></span>
@@ -275,6 +289,7 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                                         <input value={q ?? String(Number(p.qty))} inputMode="decimal" onChange={e => setEditQty(prev => ({ ...prev, [p.id]: e.target.value.replace(/[^0-9.,]/g, '') }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: `1.5px solid ${changed ? '#d4613a' : '#e6e2dc'}`, fontSize: 13, textAlign: 'right', fontFamily: 'inherit' }} />
                                         <span style={{ fontSize: 13, color: '#5f5952' }}>{p.unit}</span>
                                         {changed && <button onClick={() => saveQty(o.id, p.id, q)} disabled={savingPos} style={{ border: 'none', background: '#d4613a', color: '#fff', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✓</button>}
+                                        <button title="убрать позицию" onClick={() => removePos(o.id, p)} disabled={savingPos} style={{ border: '1.5px solid #f3d6d6', background: '#fff', color: '#c1121c', borderRadius: 6, padding: '3px 7px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit' }}>🗑</button>
                                       </> : <span style={{ fontSize: 13, color: '#5f5952' }}>{Number(p.qty)} {p.unit}</span>}
                                       <StatusBadge status={p.status} />
                                     </div>
@@ -282,7 +297,7 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                                 )
                               })}
                             </>}
-                            {canEditCard && <button onClick={() => setAddCatalogFor(o.id)} style={{ marginTop: 10, width: '100%', padding: '10px', border: '1.5px dashed #d4613a', background: '#fff8f5', color: '#d4613a', borderRadius: 9, cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>＋ Добавить товар из каталога</button>}
+                            {canEditCard && editCard === o.id && <button onClick={() => setAddCatalogFor(o.id)} style={{ marginTop: 10, width: '100%', padding: '10px', border: '1.5px dashed #d4613a', background: '#fff8f5', color: '#d4613a', borderRadius: 9, cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>＋ Добавить товар из каталога</button>}
                             <div style={{ marginTop: 12 }}><a href={`/track?id=${encodeURIComponent(o.id)}`} target="_blank" rel="noreferrer" style={{ color: '#d4613a', fontSize: 14, textDecoration: 'none', fontWeight: 500 }}>Открыть трекинг →</a></div>
                             <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #f1efec' }}>
                               <div style={{ fontSize: 13, fontWeight: 700, color: '#5f5952', marginBottom: 6 }}>💬 ЧАТ ПО ЗАКАЗУ</div>

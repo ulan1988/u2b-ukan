@@ -59,6 +59,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   const [toast, setToast] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [handling, setHandling] = useState<string | null>(null)   // карточка, открытая по звонку «Принять»
+  const [editCard, setEditCard] = useState<string | null>(null)   // ✏️ режим правки своего заказа («Исходящие»)
   const [detailTab, setDetailTab] = useState<'positions' | 'history' | 'chat'>('positions')
   const [details, setDetails] = useState<Record<string, any>>({})
   const [editQty, setEditQty] = useState<Record<string, string>>({}); const [addCatalogFor, setAddCatalogFor] = useState<string | null>(null)
@@ -441,21 +442,29 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
             </div>
             {detailTab === 'positions' && (
               <div style={{ padding: '10px 16px' }} onClick={e => e.stopPropagation()}>
+                {isMyRequest(o) && canEdit && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+                    {editCard === o.id
+                      ? <button data-edit-done onClick={() => { setEditCard(null); setEditQty({}) }} style={{ border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 8, padding: '6px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✓ Готово</button>
+                      : <button data-edit-card onClick={() => setEditCard(o.id)} style={{ border: `1.5px solid ${PRIMARY}`, background: '#fff', color: PRIMARY, borderRadius: 8, padding: '6px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✏️ Изменить карточку</button>}
+                  </div>
+                )}
                 {positions.length === 0 ? <div style={{ fontSize: 14, color: '#5f5952', padding: '8px 0' }}>Нет позиций</div>
                   : positions.map((p: any) => {
-                    const q = editQty[p.id]; const changed = q !== undefined && q !== String(Number(p.qty)); const editable = canEdit && p.status !== 'Доставлено'
+                    // Свой заказ головному («Исходящие») правится только в режиме «✏️ Изменить карточку» — как у всех кабинетов-заказчиков.
+                    const q = editQty[p.id]; const changed = q !== undefined && q !== String(Number(p.qty)); const editable = canEdit && p.status !== 'Доставлено' && (!isMyRequest(o) || editCard === o.id)
                     return (
                       <div key={p.id} style={{ padding: '8px 0', borderBottom: '1px solid #f8f6f3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div style={{ minWidth: 0, flex: 1 }}><div style={{ fontSize: 14, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}><RalDot code={extractRal(p.name1c || p.oral)} size={13} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name1c || p.oral || '—'}</span></div></div>
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
                           {p.widthCm != null && <span style={{ fontSize: 12, color: '#7a3aaa', fontWeight: 700, background: '#f3eeff', padding: '2px 8px', borderRadius: 20, whiteSpace: 'nowrap' }}>📏 {Number(p.widthCm)} см</span>}
-                          {editable ? <><input value={q ?? String(Number(p.qty))} inputMode="decimal" onChange={e => setEditQty(prev => ({ ...prev, [p.id]: e.target.value.replace(/[^0-9.,]/g, '') }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: `1.5px solid ${changed ? PRIMARY : '#e6e2dc'}`, fontSize: 13, textAlign: 'right', fontFamily: 'inherit' }} /><span style={{ fontSize: 13, color: '#5f5952' }}>{p.unit}</span>{changed && <button onClick={() => saveQty(o.id, p.id, q)} style={{ border: 'none', background: PRIMARY, color: '#fff', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✓</button>}</> : <span style={{ fontSize: 13, color: '#5f5952' }}>{Number(p.qty)} {p.unit}</span>}
+                          {editable ? <><input value={q ?? String(Number(p.qty))} inputMode="decimal" onChange={e => setEditQty(prev => ({ ...prev, [p.id]: e.target.value.replace(/[^0-9.,]/g, '') }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: `1.5px solid ${changed ? PRIMARY : '#e6e2dc'}`, fontSize: 13, textAlign: 'right', fontFamily: 'inherit' }} /><span style={{ fontSize: 13, color: '#5f5952' }}>{p.unit}</span>{changed && <button onClick={() => saveQty(o.id, p.id, q)} style={{ border: 'none', background: PRIMARY, color: '#fff', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>✓</button>}{isMyRequest(o) && <button title="убрать позицию" onClick={() => removePos(o.id, p.id)} style={{ border: '1.5px solid #f3d6d6', background: '#fff', color: '#c1121c', borderRadius: 6, padding: '3px 7px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit' }}>🗑</button>}</> : <span style={{ fontSize: 13, color: '#5f5952' }}>{Number(p.qty)} {p.unit}</span>}
                           <StatusBadge status={p.status} />
                         </div>
                       </div>
                     )
                   })}
-                {canEdit && <button onClick={() => setAddCatalogFor(o.id)} style={{ marginTop: 10, width: '100%', padding: '9px', border: '1.5px dashed #d8d3cc', borderRadius: 8, background: 'none', cursor: 'pointer', fontSize: 14, color: '#5f5952', fontFamily: 'inherit', fontWeight: 600 }}>＋ Добавить позицию</button>}
+                {canEdit && (!isMyRequest(o) || editCard === o.id) && <button onClick={() => setAddCatalogFor(o.id)} style={{ marginTop: 10, width: '100%', padding: '9px', border: '1.5px dashed #d8d3cc', borderRadius: 8, background: 'none', cursor: 'pointer', fontSize: 14, color: '#5f5952', fontFamily: 'inherit', fontWeight: 600 }}>＋ Добавить позицию</button>}
               </div>
             )}
             {detailTab === 'history' && <div style={{ padding: '10px 16px' }}>{hist.length === 0 ? <div style={{ fontSize: 14, color: '#5f5952', padding: '8px 0' }}>Нет истории</div> : hist.map((h: any) => <div key={h.id} style={{ display: 'flex', gap: 10, padding: '7px 0', borderBottom: '1px solid #f8f6f3', alignItems: 'flex-start' }}><div style={{ width: 6, height: 6, borderRadius: '50%', background: '#e6e2dc', marginTop: 6, flexShrink: 0 }} /><div style={{ flex: 1 }}><div style={{ fontSize: 14 }}>{h.detail || h.action}</div><div style={{ fontSize: 12, color: '#5f5952' }}>{h.userName} · {fmtTime(h.createdAt)}</div></div></div>)}</div>}
