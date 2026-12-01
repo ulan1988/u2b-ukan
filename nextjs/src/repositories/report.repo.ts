@@ -21,6 +21,11 @@ export const deleteDraftRowsByPos = (posIds: string[]) => posIds.length
   ? db.delete(dailyReportRows).where(and(inArray(dailyReportRows.posId, posIds),
       inArray(dailyReportRows.reportId, db.select({ id: dailyReports.id }).from(dailyReports).where(eq(dailyReports.status, 'draft')))))
   : Promise.resolve()
+// Шаг назад продажи: в общей строке сделки («поставщик → заказчик») снимаем «отдал»; строка закупа остаётся.
+export const releaseDraftOutByPos = (posIds: string[]) => posIds.length
+  ? db.update(dailyReportRows).set({ outPosId: null, qtyOut: '0' }).where(and(inArray(dailyReportRows.outPosId, posIds),
+      inArray(dailyReportRows.reportId, db.select({ id: dailyReports.id }).from(dailyReports).where(eq(dailyReports.status, 'draft')))))
+  : Promise.resolve()
 export const updateRow = (id: string, patch: Partial<typeof dailyReportRows.$inferInsert>) =>
   db.update(dailyReportRows).set(patch).where(eq(dailyReportRows.id, id)).returning()
 

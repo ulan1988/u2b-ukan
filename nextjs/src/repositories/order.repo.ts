@@ -180,6 +180,11 @@ export const recipientsByPurchases = (cardIds: string[]) => {
     .where(inArray(procurementLinks.purchaseCardId, cardIds))
 }
 
+// Закупы, оформленные автозакупом под эту заявку-продажу (для отчёта логиста: одна строка на сделку).
+export const purchaseIdsBySale = async (saleCardId: string) =>
+  (await db.selectDistinct({ id: procurementLinks.purchaseCardId }).from(procurementLinks)
+    .where(eq(procurementLinks.saleCardId, saleCardId))).map(r => String(r.id))
+
 // Имена складов (куда идёт закуп, если заявок клиентов за ним нет).
 export const warehouseNames = (ids: string[]) =>
   ids.length

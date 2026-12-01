@@ -619,6 +619,7 @@ export const dailyReportRows = pgTable('daily_report_rows', {
   id: uuid('id').defaultRandom().primaryKey(),
   reportId: uuid('report_id').notNull().references(() => dailyReports.id, { onDelete: 'cascade' }),
   posId: text('pos_id'),                                  // id позиции для авто-строк (идемпотентность)
+  outPosId: text('out_pos_id'),                           // позиция ПРОДАЖИ, отметившая «отдал» в строке закупа (одна строка на сделку)
   fromWho: text('from_who').notNull().default(''),
   name: text('name').notNull().default(''),
   qtyIn: qtyCol('qty_in').notNull().default('0'),

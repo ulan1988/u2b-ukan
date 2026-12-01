@@ -18,40 +18,68 @@ function stampOf(ymd: string): Date {
   return new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds())
 }
 
-// Авто-строка смены логиста при доставке позиции (как updatePos в Улкане):
-// upsert по posId в черновик смены логиста-ответственного.
+// Авто-строка смены логиста при доставке позиции. Шаблон строки — из ТЗ Улкана (раздел «Отчёты смен логиста»):
+// от кого (поставщик) · товар · взял · кому (клиент) · отдал · № накладной.
 // РАБОЧАЯ ДАТА (правило 20.11.2026): строка ложится в смену ЗА ДЕНЬ ДОСТАВКИ. Раньше всегда
 // писалась в сегодняшнюю смену, и доставка задним числом попадала не в свой отчёт.
-async function addDeliveryToShift(orgId: string, pos: any, order: any, day?: string) {
+// ЦЕНТР-СКЛАД — ТОЛЬКО КОГДА ОН САМ ПОСТАВЩИК (правило владельца 01.12.2026): посредником его в строке нет.
+// Сделка «закуп → продажа» (прямой заказ ЗКП → ПРД, автозакуп ЗП → ПР) — ОДНА строка «поставщик → заказчик»:
+// «взял» ставит закуп, «отдал» — доставка продажи (строка закупа помечается out_pos_id позиции продажи).
+// Раньше выходило две строки: «поставщик → Центр-Склад» и «заказчик → заказчик», количество считалось дважды.
+const shiftKey = (s: any) => String(s || '').trim().toLowerCase()
+export async function addDeliveryToShift(orgId: string, pos: any, order: any, day?: string) {
   if (!pos.respUserId) return
   const d = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : today()
   let [draft] = await reportRepo.draftForDay(orgId, pos.respUserId, d)
   if (!draft) [draft] = await reportRepo.createReport({ orgId, logistId: pos.respUserId, date: d, status: 'draft' })
-  // Строка как в Улкане (updatePos): fromWho = поставщик || отправитель,
-  // toWho = назначение (закуп → Центр-Склад, продажа → клиент-получатель).
   const cags = await refsRepo.listContragents()
   const cagName: Record<string, string> = {}
   for (const c of cags as any[]) cagName[c.id] = c.name
+  const name = pos.name1c || pos.oral || ''
   const supplier = pos.supplierId ? (cagName[pos.supplierId] || '') : ''
-  // Кому везём: продажа → клиент; закуп → заказчик связанной заявки (Центр-Склад лишь
-  // посредник), а если заявки нет — сам склад назначения.
-  let toWho = order.contactId ? (cagName[order.contactId] || '') : ''
+  const client = order.contactId ? (cagName[order.contactId] || '') : ''
+  const rows = await reportRepo.rowsByReport(draft.id) as any[]
+  const own = rows.find(r => r.posId === pos.id)
+
   if (order.kind === 'purchase') {
-    const rec = (await repo.recipientsByPurchases([order.id]))
-      .filter(r => !String((r as any).product || '') || String((r as any).product).trim().toLowerCase() === String(pos.name1c || pos.oral || '').trim().toLowerCase())
-      .map(r => String((r as any).name || '').trim()).filter(Boolean)
-    const [wh] = order.toWarehouseId ? await repo.warehouseNames([order.toWarehouseId]) : []
-    toWho = rec[0] || (wh as any)?.name || 'Центр-Склад'
+    // Кому: заказчик самой карточки (прямой заказ) → заказчики связанных заявок по этому товару →
+    // склад назначения (закуп в запас: заказчика нет вовсе, товар остаётся у нас).
+    const rec = client ? [client] : Array.from(new Set((await repo.recipientsByPurchases([order.id]))
+      .filter(r => !shiftKey((r as any).product) || shiftKey((r as any).product) === shiftKey(name))
+      .map(r => String((r as any).name || '').trim()).filter(Boolean)))
+    const [wh] = !rec.length && order.toWarehouseId ? await repo.warehouseNames([order.toWarehouseId]) : []
+    const take = { posId: pos.id, name, fromWho: supplier || order.fromName || '', qtyIn: String(pos.qty), commentIn: '' }
+    // Заказчик есть → «отдал» ещё 0: его проставит доставка продажи. Закуп в запас → отдал на склад сразу.
+    const give = { toWho: rec.join(', ') || (wh as any)?.name || 'Центр-Склад', qtyOut: rec.length ? '0' : String(pos.qty) }
+    if (!own) await reportRepo.addRow({ ...take, ...give, commentOut: '', invoiceNum: '', reportId: draft.id })
+    // продажа уже отметила «отдал» в этой строке — её «кому» и количество не затираем
+    else await reportRepo.updateRow(own.id, own.outPosId ? take : { ...take, ...give })
+    return
   }
-  const rowData = {
-    posId: pos.id, name: pos.name1c || pos.oral || '', fromWho: supplier || order.fromName || '',
-    qtyIn: String(pos.qty), commentIn: '',
-    toWho, qtyOut: String(pos.qty), commentOut: '', invoiceNum: '',
+
+  // ПРОДАЖА. Её закуп — мать прямого заказа (ЗКП) или закупы автозакупа; берём их позиции того же товара.
+  const motherIds = new Set<string>(await repo.purchaseIdsBySale(order.id))
+  if (order.parentCardId) motherIds.add(String(order.parentCardId))
+  const mPos: any[] = []
+  for (const id of Array.from(motherIds)) {
+    const [m] = await repo.getOrder(id)
+    if (!m || m.kind !== 'purchase') continue
+    mPos.push(...(await repo.positionsByCard(id)).filter(p => shiftKey(p.name1c || p.oral) === shiftKey(name)))
   }
-  const rows = await reportRepo.rowsByReport(draft.id)
-  const existing = rows.find((r: any) => r.posId === pos.id)
-  if (existing) await reportRepo.updateRow(existing.id, rowData)
-  else await reportRepo.addRow({ ...rowData, reportId: draft.id })
+  const mIds = mPos.map(p => String(p.id))
+  const give = { toWho: client, qtyOut: String(pos.qty), commentOut: '' }
+  // 1) «отдал» уже стоит в строке закупа (повторная отметка) — обновляем её же
+  const claimed = rows.find(r => r.outPosId === pos.id && r.posId !== pos.id)
+  if (claimed) { await reportRepo.updateRow(claimed.id, give); return }
+  // 2) в этой смене есть строка закупа этого товара — дописываем «кому / отдал» в неё
+  const mother = own ? null : rows.find(r => mIds.includes(String(r.posId)) && !r.outPosId)
+  if (mother) { await reportRepo.updateRow(mother.id, { ...give, outPosId: pos.id }); return }
+  // 3) своя строка: товар со склада (тогда поставщик — сам склад) либо закуп взят в другой день (тогда «взял» = 0)
+  let fromWho = supplier || mPos.map(p => (p.supplierId ? cagName[p.supplierId] || '' : '')).find(Boolean) || ''
+  if (!fromWho) { const org = await refsRepo.orgById(order.orgId); fromWho = org && (org as any).kind !== 'hq' ? String((org as any).name || '') : 'Центр-Склад' }
+  const take = { posId: pos.id, name, fromWho, qtyIn: mIds.length ? '0' : String(pos.qty), commentIn: '' }
+  if (own) await reportRepo.updateRow(own.id, { ...take, ...give })
+  else await reportRepo.addRow({ ...take, ...give, invoiceNum: '', reportId: draft.id })
 }
 
 // Оповещение об изменении карточки (как postCardChange в Улкане): системная запись
@@ -1234,6 +1262,8 @@ export async function stepBack(cardId: string, actor?: Session | null): Promise<
       // у мастера проведённая на доставке карточка стояла «Продано» — возвращаем её в «Отправлено» (она снова у логиста)
       ...((o as any).prodPhase === 'sold' ? { prodPhase: 'sent' } : {}) } as any)
     try { await reportRepo.deleteDraftRowsByPos(positions.map((p: any) => String(p.id))) } catch { /* отчёта могло не быть */ }
+    // общая строка сделки «поставщик → заказчик» остаётся за закупом, но «отдал» по этой продаже снимаем
+    try { await reportRepo.releaseDraftOutByPos(positions.map((p: any) => String(p.id))) } catch { /* отчёта могло не быть */ }
     await repo.insertHistory({ cardId, action: 'stepBack', detail: `↩ Возврат назад: ${o.kind === 'purchase' ? 'приход' : 'продажа'} сторнирован${numbers.length ? ' (' + numbers.join(', ') + ')' : ''} — карточка снова у логиста`, userName: actor?.name || 'Система' })
     return { ok: true as const, step: o.kind === 'purchase' ? 'toSupplier' : 'toReady', numbers }
   }
