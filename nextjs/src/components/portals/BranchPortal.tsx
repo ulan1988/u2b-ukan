@@ -60,6 +60,8 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   const [selected, setSelected] = useState<string | null>(null)
   const [handling, setHandling] = useState<string | null>(null)   // карточка, открытая по звонку «Принять»
   const [editCard, setEditCard] = useState<string | null>(null)   // ✏️ режим правки своего заказа («Исходящие»)
+  const acceptedRef = useRef<Set<string>>(new Set())              // по ним уже нажали «Принял» — звонок больше не встаёт
+  const [, bumpCalls] = useState(0)                               // перерисовать очередь звонков после «Принял»
   const [detailTab, setDetailTab] = useState<'positions' | 'history' | 'chat'>('positions')
   const [details, setDetails] = useState<Record<string, any>>({})
   const [editQty, setEditQty] = useState<Record<string, string>>({}); const [addCatalogFor, setAddCatalogFor] = useState<string | null>(null)
@@ -229,7 +231,12 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   // Звонок — только на карточки, пришедшие ПОСЛЕ запуска звонков (28.11.2026): старые непринятые остаются во вкладке
   // «Заказы на производство» как были, но кабинет не блокируют.
   const CALL_SINCE = Date.parse('2026-11-28T00:00:00+05:00')
-  const callQueue = prodQueue.filter(o => (production.includes(o) || o.status !== 'Принято филиалом') && Date.parse(o.createdAt || '') >= CALL_SINCE)
+  // Звонят только ВХОДЯЩИЕ: карточку, созданную самим кабинетом (прямой заказ мастера ЗК — он принимается сам через
+  // секунду), не берём, иначе каждый свой заказ «звонил» (правило владельца 01.12.2026). acceptedRef — карточки, по
+  // которым мастер уже нажал «Принял»: из очереди уходят сразу, не дожидаясь обновления списка (раньше звонок вставал
+  // снова, и ПР-0152 «приняли» 9 раз подряд).
+  const callQueue = prodQueue.filter(o => (production.includes(o) || o.status !== 'Принято филиалом') && Date.parse(o.createdAt || '') >= CALL_SINCE
+    && o.fromId !== user.id && !acceptedRef.current.has(o.id))
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
   const handlingOpen = !!handling && selected === handling && callQueue.some(o => o.id === handling)
   const showCall = !viewAs && !loading && callQueue.length > 0 && !handlingOpen
@@ -270,12 +277,16 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   const refreshDetail = async (id: string) => { const c: any = await getCard(id); if (c) setDetails(prev => ({ ...prev, [id]: c })) }
 
   async function act(id: string, action: string, okMsg: string) {
+    if (action === 'produceAccept' || action === 'branchAccept') {
+      if (acceptedRef.current.has(id)) return   // повторное нажатие «Принял», пока идёт первое, — не шлём ещё раз
+      acceptedRef.current.add(id); bumpCalls(x => x + 1); if (handling === id) setHandling(null)
+    }
     try {
       // Рабочая дата — в payload: produceReady (авто-производство на «Готов к доставке») проведёт документ этим днём.
       const r = await orderAction(id, action, backdated ? { date: workDate } : {})
-      if (!r.ok) { showMsg('⚠ ' + (r.error || 'Не удалось выполнить')); return }
+      if (!r.ok) { acceptedRef.current.delete(id); bumpCalls(x => x + 1); showMsg('⚠ ' + (r.error || 'Не удалось выполнить')); return }
       await load(); await refreshDetail(id); showMsg(okMsg)
-    } catch { showMsg('⚠ Ошибка сети') }
+    } catch { acceptedRef.current.delete(id); bumpCalls(x => x + 1); showMsg('⚠ Ошибка сети') }
   }
   // Вернуть карточку в «Заказы на производство» (изменить/переоформить и заново принять).
   const [editOrder, setEditOrder] = useState<any>(null)   // карточка, открытая на правку в моделе (в этой же вкладке «Производство»)

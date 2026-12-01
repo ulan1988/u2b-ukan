@@ -21,7 +21,8 @@ export async function ringBranchForCard(cardId: string) {
   const { sendPushToUsers } = await import('../lib/webPush')
   let rang = 0
   for (const u of cabinets) {
-    if (o.fromId === u.id && o.orgId !== u.orgId) continue   // свой заказ кабинета головному — это его исходящий, не звоним
+    // Карточку создал сам кабинет (прямой заказ мастера ЗК, «＋ Новый» головному) — это не входящий заказ, не звоним.
+    if (o.fromId && o.fromId === u.id) continue
     const mine = new Set<string>(u.contragentId ? [u.contragentId] : [])
     for (const c of cags) if (nrm(c.name) === nrm(u.name)) mine.add(c.id)
     const myPos = o.orgId === u.orgId ? positions
