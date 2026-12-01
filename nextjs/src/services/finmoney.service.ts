@@ -1,5 +1,6 @@
 // Логика листа «Деньги». Всё по ID; проведение создаёт payments (бьёт в акт сверки).
 import * as fin from '../repositories/fin.repo'
+import { cutDay } from '../repositories/cashCut'
 
 const num = (n: any) => Number(n) || 0
 const sumAmounts = (amts: any[]) => (amts || []).reduce((s, a) => s + num(a.amount), 0)
@@ -33,7 +34,8 @@ export async function financeDay(orgId: string, date: string) {
   // НАЧАЛЬНЫЙ ОСТАТОК счёта уже в open (openingByAccount): платежи ДО даты отсечения
   // второй раз не прибавляем — они внутри перенесённого из 1С остатка.
   const asOf: Record<string, string> = {}
-  for (const a of accts as any[]) if (a.openingAsOf) asOf[a.id] = a.openingAsOf
+  // У ФИЛИАЛА счёт считается с 1-го числа месяца (правило 01.12.2026) — cutDay знает правило.
+  for (const a of accts as any[]) { const c = cutDay(a.openingAsOf, okind?.[0]?.kind, date); if (c) asOf[a.id] = c }
   const todayPays: any[] = []
   for (const p of autoPays) {
     const col = colOf(p); if (!col) continue

@@ -1,5 +1,6 @@
 // Финанс «Деньги»: дневной кассовый лист. Чтение — sqlClient, запись — drizzle.
 import { db, sqlClient } from '../lib/db'
+import { cashCut, cashOpen } from './cashCut'
 import { finRows, finRowAmounts, finRowAlloc, finFavorites, finExpenseArticles, payments, documents } from '../db/schema'
 import { and, eq, inArray, isNull, sql as dsql } from 'drizzle-orm'
 
@@ -67,19 +68,19 @@ export const ledgerMovements = (orgId: string, from: string, to: string) =>
 export const ledgerOpening = (orgId: string, before: string) =>
   sqlClient`
     select acc, sum(amount)::float amt from (
-      select ca.id::text acc, ca.opening_balance amount
+      select ca.id::text acc, ${cashOpen('ca', before)} amount
         from cash_accounts ca
         where ca.org_id=${orgId} and ca.archived=false and (ca.opening_as_of is null or ca.opening_as_of < ${before})
       union all
       select p.cash_account_id::text acc, (case when p.direction='in' then p.amount else -p.amount end) amount
         from payments p join cash_accounts ca on ca.id=p.cash_account_id
         where p.org_id=${orgId} and p.cash_account_id is not null and p.date < ${before}
-          and p.date >= coalesce(ca.opening_as_of, '0001-01-01'::date)
+          and p.date >= ${cashCut('ca', before)}
       union all
       select a.account_id::text acc, a.amount amount
         from fin_row_amounts a join fin_rows r on r.id=a.row_id join cash_accounts ca on ca.id=a.account_id
         where r.org_id=${orgId} and r.status='posted' and r.date < ${before}
-          and r.date >= coalesce(ca.opening_as_of, '0001-01-01'::date)
+          and r.date >= ${cashCut('ca', before)}
     ) t group by acc` as unknown as Promise<Array<{ acc: string; amt: number }>>
 
 // Справочник статей затрат (для расходных строк).
@@ -91,14 +92,14 @@ export const expenseArticles = (orgId: string) =>
 // Платежи (payments) прибавляет сервис — там же, где строит авто-строки.
 export const openingByAccount = (orgId: string, date: string) =>
   sqlClient`select acc id, coalesce(sum(amt),0)::float amt from (
-      select ca.id::text acc, ca.opening_balance::float amt
+      select ca.id::text acc, ${cashOpen('ca', date)}::float amt
         from cash_accounts ca
         where ca.org_id=${orgId} and ca.archived=false and (ca.opening_as_of is null or ca.opening_as_of <= ${date})
       union all
       select a.account_id::text acc, a.amount::float amt
         from fin_row_amounts a join fin_rows r on r.id=a.row_id join cash_accounts ca on ca.id=a.account_id
         where r.org_id=${orgId} and r.status='posted' and r.date < ${date}
-          and r.date >= coalesce(ca.opening_as_of, '0001-01-01'::date)
+          and r.date >= ${cashCut('ca', date)}
     ) t group by acc` as unknown as Promise<Array<{ id: string; amt: number }>>
 
 export const rowsForDay = (orgId: string, date: string) =>
@@ -254,7 +255,7 @@ export const remitPairAtHq = (branchOrgId: string, date: string, amount: number)
 // начального остатка (иначе перенос из 1С задваивается, как было с долгами контрагентов).
 export const balanceByAccount = (orgId: string, date: string) =>
   sqlClient`select acc id, coalesce(sum(amt),0)::float amt from (
-      select ca.id::text acc, ca.opening_balance::float amt
+      select ca.id::text acc, ${cashOpen('ca', date)}::float amt
         from cash_accounts ca
         where ca.org_id=${orgId} and (ca.opening_as_of is null or ca.opening_as_of <= ${date})
       union all
@@ -262,12 +263,12 @@ export const balanceByAccount = (orgId: string, date: string) =>
         from fin_row_amounts a join fin_rows r on r.id=a.row_id
         join cash_accounts ca2 on ca2.id=a.account_id
         where r.org_id=${orgId} and r.status='posted' and r.date <= ${date}
-          and r.date >= coalesce(ca2.opening_as_of, '0001-01-01'::date)
+          and r.date >= ${cashCut('ca2', date)}
       union all
       select p.cash_account_id::text acc, (case when p.direction='in' then p.amount else -p.amount end)::float amt
         from payments p join cash_accounts ca3 on ca3.id=p.cash_account_id
         where p.org_id=${orgId} and p.date <= ${date} and p.cash_account_id is not null and p.fin_row_id is null
-          and p.date >= coalesce(ca3.opening_as_of, '0001-01-01'::date)
+          and p.date >= ${cashCut('ca3', date)}
     ) t where acc is not null group by acc` as unknown as Promise<Array<{ id: string; amt: number }>>
 
 // ── Правка авто-строки (сам платёж) ──────────────────────────────────────────

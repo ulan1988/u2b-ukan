@@ -2,6 +2,8 @@
 // производство в запас, расходы (ЗП + текущие через «Деньги»), остатки по счетам (с учётом
 // продаж и переводов), остаток KASPI GOLD (личный сбор мастера), перевод GOLD→банк, закрытие.
 import { sqlClient } from '../lib/db'
+import { cashCut, cashOpen } from '../repositories/cashCut'
+import { today } from '../lib/num'
 import { financeDay, saveFinRow, postFinDay } from './finmoney.service'
 
 // Статья строки «Деньги» для перевода между своими счетами (по ней же находим и отменяем).
@@ -180,7 +182,7 @@ export async function masterShift(orgId: string, date: string) {
   // Остаток счёта = НАЧАЛЬНЫЙ ОСТАТОК + движения С ДАТЫ ОТСЕЧЕНИЯ (всё, что раньше, уже в нём).
   const balOf = async (accId?: string) => {
     if (!accId) return 0
-    const o = (await sqlClient`select opening_balance::float v, opening_as_of::text d from cash_accounts where id=${accId}` as unknown as Array<any>)[0]
+    const o = (await sqlClient`select ${cashOpen('ca', today())}::float v, ${cashCut('ca', today())}::text d from cash_accounts ca where ca.id=${accId}` as unknown as Array<any>)[0]
     const since = o?.d || '0001-01-01'
     const p = (await sqlClient`select coalesce(sum(case when direction='in' then amount else -amount end),0)::float v from payments where org_id=${orgId} and cash_account_id=${accId} and date >= ${since}` as unknown as Array<any>)[0]
     const f = (await sqlClient`select coalesce(sum(a.amount),0)::float v from fin_row_amounts a join fin_rows r on r.id=a.row_id where r.org_id=${orgId} and r.status='posted' and a.account_id=${accId} and r.date >= ${since}` as unknown as Array<any>)[0]
@@ -211,7 +213,7 @@ export async function masterShift(orgId: string, date: string) {
   // Остаток КАЖДОГО счёта на конец выбранного дня (нач. остаток + движения по этот день
   // включительно) и «сколько было бы без инкассации» — чтобы видеть, что ушло.
   const balAt = async (accId: string) => {
-    const o = (await sqlClient`select opening_balance::float v, opening_as_of::text d from cash_accounts where id=${accId}` as unknown as Array<any>)[0]
+    const o = (await sqlClient`select ${cashOpen('ca', date)}::float v, ${cashCut('ca', date)}::text d from cash_accounts ca where ca.id=${accId}` as unknown as Array<any>)[0]
     const since = o?.d || '0001-01-01'
     const p = (await sqlClient`select coalesce(sum(case when direction='in' then amount else -amount end),0)::float v
       from payments where org_id=${orgId} and cash_account_id=${accId} and date >= ${since} and date <= ${date}` as unknown as Array<any>)[0]
@@ -488,19 +490,19 @@ export async function cashReport(orgId: string, from: string, to: string) {
   // ТОЛЬКО проведённые строки листа: черновик — это ещё не деньги (из-за этого в старт
   // остатков попадал неподтверждённый черновик и счёт показывал ложный минус).
   // Начальный остаток счёта (перенос из 1С) идёт в старт, движения ДО даты отсечения — нет.
-  const openBal = await sqlClient`select id::text acc, opening_balance::float net from cash_accounts
-    where org_id=${orgId} and archived=false and (opening_as_of is null or opening_as_of <= ${to})` as unknown as Array<any>
+  const openBal = await sqlClient`select ca.id::text acc, ${cashOpen('ca', from)}::float net from cash_accounts ca
+    where ca.org_id=${orgId} and ca.archived=false and (ca.opening_as_of is null or ca.opening_as_of <= ${to})` as unknown as Array<any>
   const payOpen = await sqlClient`
     select p.cash_account_id::text acc, coalesce(sum(case when p.direction='in' then p.amount else -p.amount end),0)::float net
     from payments p join cash_accounts ca on ca.id=p.cash_account_id
     where p.org_id=${orgId} and p.cash_account_id is not null and p.date < ${from}
-      and p.date >= coalesce(ca.opening_as_of, '0001-01-01'::date) group by p.cash_account_id
+      and p.date >= ${cashCut('ca', from)} group by p.cash_account_id
   ` as unknown as Array<any>
   const finOpen = await sqlClient`
     select a.account_id::text acc, coalesce(sum(a.amount),0)::float net
     from fin_rows r join fin_row_amounts a on a.row_id=r.id join cash_accounts ca on ca.id=a.account_id
     where r.org_id=${orgId} and r.status='posted' and r.date < ${from}
-      and r.date >= coalesce(ca.opening_as_of, '0001-01-01'::date) group by a.account_id
+      and r.date >= ${cashCut('ca', from)} group by a.account_id
   ` as unknown as Array<any>
   const opening: Record<string, number> = {}; for (const a of accounts) opening[a.id] = 0
   for (const r of [...openBal, ...payOpen, ...finOpen]) opening[r.acc] = (opening[r.acc] || 0) + num(r.net)
@@ -559,13 +561,14 @@ export async function accountsOverview(viewerOrgId: string) {
     : await sqlClient`select id::text id, name, kind from organizations where id=${viewerOrgId}`
   const accs = await sqlClient`select id::text id, org_id::text oid, name, kind, opening_balance::float opening, opening_as_of::text "openingAsOf" from cash_accounts where archived=false order by sort_order, name`
   // Баланс счёта = начальный остаток (перенос из 1С) + движения С ДАТЫ ОТСЕЧЕНИЯ.
-  const open = await sqlClient`select id::text acc, opening_balance::float v from cash_accounts where archived=false`
+  const now = today()
+  const open = await sqlClient`select ca.id::text acc, ${cashOpen('ca', now)}::float v from cash_accounts ca where ca.archived=false`
   const pay = await sqlClient`select p.cash_account_id::text acc, coalesce(sum(case when p.direction='in' then p.amount else -p.amount end),0)::float v
     from payments p join cash_accounts ca on ca.id=p.cash_account_id
-    where p.cash_account_id is not null and p.date >= coalesce(ca.opening_as_of, '0001-01-01'::date) group by p.cash_account_id`
+    where p.cash_account_id is not null and p.date >= ${cashCut('ca', now)} group by p.cash_account_id`
   const finm = await sqlClient`select a.account_id::text acc, coalesce(sum(a.amount),0)::float v
     from fin_row_amounts a join fin_rows r on r.id=a.row_id join cash_accounts ca on ca.id=a.account_id
-    where r.status='posted' and r.date >= coalesce(ca.opening_as_of, '0001-01-01'::date) group by a.account_id`
+    where r.status='posted' and r.date >= ${cashCut('ca', now)} group by a.account_id`
   const bal = new Map<string, number>()
   for (const r of [...(open as any[]), ...(pay as any[]), ...(finm as any[])]) bal.set(r.acc, (bal.get(r.acc) || 0) + num(r.v))
   // Банк/QR филиала = наша кюар = деньги головного → сразу «свои», НЕ «в ожидании».
