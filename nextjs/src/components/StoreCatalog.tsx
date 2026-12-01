@@ -54,6 +54,7 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
   const [q, setQ] = useState('')
   const [build, setBuild] = useState<any>(null)   // сборка изделия: { base, cm, qty }
   const [picked, setPicked] = useState<PickedPos[]>([])
+  const [showSel, setShowSel] = useState(false)   // телефон: раскрыт состав выбранного
   const [mounted, setMounted] = useState(false)
   useEffect(() => { setMounted(true) }, [])
   // За компьютером (широкий экран) раскладка другая: поле кол-ва стоит СРАЗУ за названием,
@@ -191,16 +192,48 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
       {/* шапка */}
       <div style={{ background: '#211f1c', padding: '12px 14px', display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
         <span style={{ color: '#fff', fontWeight: 800, fontSize: 15, flex: 1 }}>📖 Каталог</span>
-        {/* «ГОТОВО» НА ТЕЛЕФОНЕ — В ШАПКЕ (правило владельца 26.11.2026): внизу кнопку закрывала клавиатура,
-            пока курсор стоит в количестве. Шапка не прокручивается и над клавиатурой видна всегда. */}
-        {!wide && picked.length > 0 && (
-          <button data-cat-done onClick={done} style={{ border: 'none', background: PRIMARY, color: '#fff', fontSize: 14, fontWeight: 800, padding: '7px 16px', borderRadius: 8, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>Готово · {picked.length}</button>
-        )}
         <button onClick={onClose} style={{ border: '1px solid #444', background: 'none', color: '#ccc', fontSize: 13, padding: '5px 12px', borderRadius: 7, cursor: 'pointer', fontFamily: 'inherit' }}>Отмена</button>
       </div>
 
+      {/* ТЕЛЕФОН: «ВЫБРАНО» И «ГОТОВО» — ВВЕРХУ, ПОД ШАПКОЙ (правило владельца 01.12.2026). Внизу полоску
+          «Выбрано …» перекрывала системная панель телефона и нажать её было нельзя, а «Готово» в тёмной шапке
+          терялось. Теперь одна светлая строка: слева «Выбрано N» — нажал, раскрылся СОСТАВ (кол-во − / + /
+          руками, ✕ убрать), справа крупная «Готово». У нижнего края экрана ничего нет. */}
+      {!wide && picked.length > 0 && (
+        <div style={{ flexShrink: 0, background: '#fff', borderBottom: '1px solid #e6e2dc', boxShadow: '0 3px 10px rgba(0,0,0,.07)', position: 'relative', zIndex: 3 }}>
+          <div style={{ display: 'flex', alignItems: 'stretch', gap: 8, padding: '8px 10px' }}>
+            <button data-cat-sel onClick={() => setShowSel(v => !v)} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7, textAlign: 'left', border: `1.5px solid ${showSel ? PRIMARY : '#e6e2dc'}`, background: showSel ? '#fdf3ee' : '#faf8f5', borderRadius: 11, padding: '10px 11px', cursor: 'pointer', fontFamily: 'inherit', color: DARK }}>
+              <span style={{ fontSize: 14, fontWeight: 800, whiteSpace: 'nowrap' }}>🧺 Выбрано {picked.length}</span>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: '#8a8378', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{picked.map(x => x.oral || x.name1c).join(', ')}</span>
+              <span style={{ fontSize: 12.5, fontWeight: 800, color: PRIMARY, whiteSpace: 'nowrap' }}>{showSel ? 'свернуть ▴' : 'состав ▾'}</span>
+            </button>
+            <button data-cat-done onClick={done} style={{ border: 'none', background: PRIMARY, color: '#fff', fontSize: 15, fontWeight: 800, padding: '0 18px', borderRadius: 11, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>Готово · {picked.length}</button>
+          </div>
+          {showSel && (
+            <div data-cat-sel-list style={{ maxHeight: '52vh', overflowY: 'auto', borderTop: '1px solid #f1ede8' }}>
+              {picked.map(x => (
+                <div key={x.name1c} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 10px', borderBottom: '1px solid #f6f3f0' }}>
+                  <div style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: DARK, lineHeight: 1.3 }}>{x.oral || x.name1c}{x.widthCm ? <span style={{ color: '#8a8378' }}> · {x.widthCm} см</span> : null}</div>
+                  <button aria-label="меньше" onClick={() => upsert(x.name1c, { qty: Math.max(1, (Number(x.qty) || 0) - 1) })} style={{ width: 38, height: 38, borderRadius: 10, border: '1.5px solid #e6e2dc', background: '#faf8f5', fontSize: 19, fontWeight: 800, color: DARK, cursor: 'pointer', fontFamily: 'inherit' }}>−</button>
+                  <input key={x.name1c + ':' + x.qty} data-sel-qty defaultValue={String(x.qty)} inputMode="decimal" onFocus={e => e.currentTarget.select()}
+                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                    onBlur={e => { const v = Number(String(e.currentTarget.value).replace(',', '.').replace(/\s/g, '')); if (v > 0) upsert(x.name1c, { qty: v }); else e.currentTarget.value = String(x.qty) }}
+                    style={{ width: 66, height: 38, borderRadius: 10, border: `1.5px solid ${PRIMARY}`, background: '#fff', fontSize: 15, fontWeight: 800, textAlign: 'center', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }} />
+                  <button aria-label="больше" onClick={() => upsert(x.name1c, { qty: (Number(x.qty) || 0) + 1 })} style={{ width: 38, height: 38, borderRadius: 10, border: '1.5px solid #e6e2dc', background: '#faf8f5', fontSize: 19, fontWeight: 800, color: DARK, cursor: 'pointer', fontFamily: 'inherit' }}>+</button>
+                  <button aria-label="убрать" onClick={() => setPicked(ps => ps.filter(y => y.name1c !== x.name1c))} style={{ width: 34, height: 38, border: 'none', background: 'none', color: '#c0532a', cursor: 'pointer', fontSize: 16 }}>✕</button>
+                </div>
+              ))}
+              <div style={{ display: 'flex', alignItems: 'center', padding: '8px 12px' }}>
+                <span style={{ fontSize: 12.5, color: '#8a8378' }}>{picked.length} поз. · всего {Number(picked.reduce((s, x) => s + (Number(x.qty) || 0), 0).toFixed(3))}</span>
+                <button onClick={() => { setPicked([]); setShowSel(false) }} style={{ marginLeft: 'auto', border: 'none', background: 'none', color: '#c0532a', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, padding: '6px 4px' }}>очистить всё</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-      <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', paddingBottom: (picked.length && !wide) ? 56 : 12 }}>
+      <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', paddingBottom: 12 }}>
         {/* папки */}
         <div style={{ display: 'flex', background: '#fff', borderBottom: '1px solid #e6e2dc', overflowX: 'auto' }}>
           {folders.map(f => { const on = folder === f.key; return (
@@ -346,12 +379,6 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
       )}
       </div>
 
-      {/* нижняя панель (телефон): что выбрано; сама кнопка «Готово» — в шапке, над клавиатурой */}
-      {!wide && picked.length > 0 && (
-        <div style={{ position: 'fixed', left: 0, right: 0, bottom: 0, background: '#fff', borderTop: '1px solid #e6e2dc', padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, boxShadow: '0 -4px 16px rgba(0,0,0,.1)', maxWidth: 760, margin: '0 auto' }}>
-          <div style={{ flex: 1, minWidth: 0, fontSize: 13, color: '#5f5952', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Выбрано <b style={{ color: DARK }}>{picked.length}</b>: {picked.map(x => x.oral).join(', ')}</div>
-        </div>
-      )}
     </div>
   ), document.body)
 }
