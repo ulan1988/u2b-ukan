@@ -915,9 +915,16 @@ export async function deferPositions(cardId: string, posIds: string[], actor?: S
   }
   const names = move.map(p => p.name1c).join(', ')
   const who = actor?.name || 'Система'
+  // Связи автозакупа (заявки заказчиков под этот закуп) переезжают вместе с товаром — кроме товара,
+  // который остался и в исходной карточке (тогда заявка по-прежнему за ней).
+  const nm = (p: any) => String(p.name1c || p.oral || '').trim().toLowerCase()
+  const moveIds = new Set(move.map(p => p.id))
+  const stay = new Set(positions.filter(p => !moveIds.has(p.id)).map(nm))
+  const linkNames = Array.from(new Set(move.map(nm).filter(n => n && !stay.has(n))))
   await repo.insertDeferCard(newOrder, cardId, move.map(p => p.id),
     { cardId: newId, action: 'defer', detail: '⏸ Отложено из ' + cardId + ': ' + names, userName: who },
-    { cardId, action: 'defer', detail: '⏸ Отложено в ' + newId + ' (' + move.length + ' поз.): ' + names, userName: who })
+    { cardId, action: 'defer', detail: '⏸ Отложено в ' + newId + ' (' + move.length + ' поз.): ' + names, userName: who },
+    linkNames)
   return { ok: true as const, id: newId, moved: move.length }
 }
 

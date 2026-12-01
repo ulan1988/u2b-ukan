@@ -125,6 +125,7 @@ export function insertOrderPosting(
 export function insertDeferCard(
   order: typeof orders.$inferInsert, fromCardId: string, posIds: string[],
   histNew: typeof orderHistory.$inferInsert, histOld: typeof orderHistory.$inferInsert,
+  linkNames: string[] = [],
 ) {
   return db.batch([
     db.insert(orders).values(order),
@@ -132,6 +133,10 @@ export function insertDeferCard(
       .where(and(eq(orderPositions.cardId, fromCardId), inArray(orderPositions.id, posIds))),
     db.insert(orderHistory).values(histNew),
     db.insert(orderHistory).values(histOld),
+    // Заявки автозакупа едут ВМЕСТЕ с позицией (правило 01.12.2026): иначе продолжение теряло заказчика
+    // («от Улан» вместо «Магазин Кристалл») и приход по нему не отпускал заявку логисту.
+    ...(linkNames.length ? [db.update(procurementLinks).set({ purchaseCardId: order.id as string })
+      .where(and(eq(procurementLinks.purchaseCardId, fromCardId), inArray(sql`lower(trim(${procurementLinks.product}))`, linkNames)))] : []),
   ] as any)
 }
 
