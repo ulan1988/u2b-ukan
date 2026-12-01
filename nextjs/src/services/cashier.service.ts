@@ -931,3 +931,114 @@ export async function listOtherIncome(orgId: string, date: string) {
   const total = rows.reduce((s2: number, r: any) => s2 + (Number(r.amount) || 0), 0)
   return { rows, total }
 }
+
+// ── УНИВЕРСАЛЬНЫЙ ВОЗВРАТ (касса магазина, правило владельца 01.12.2026) ─────────────────────────
+// Возврат БЕЗ привязки к чеку: кассир набирает товары из каталога, выбирает счета — товар встаёт на склад
+// возвратной накладной, деньги уходят со счетов. Какой именно чек продал этот товар — не важно.
+// Цена возврата — как у возврата по чеку: СЕБЕСТОИМОСТЬ магазина (цена его приходной, иначе общий закуп),
+// кассир может вписать свою. Невыплаченный остаток уходит в счёт долга покупателя — только на выбранного.
+// Отчёты подхватывают сами: «Возврат» дня = возвратные накладные дня, «возвращено со счетов» = платежи
+// «Возврат …». Повторное нажатие/потерянный ответ не задваивает: у операции ключ (documents.client_key).
+const FREE_RET = 'Возврат без чека'
+export async function freeReturn(orgId: string, i: {
+  contactId?: string; items: { productId?: string | null; name: string; qty: number; unit?: string; price?: number; widthCm?: number }[]
+  splits?: { accountId: string; amount: number }[]; date?: string; seller?: string; comment?: string; clientKey?: string
+}, actor?: Session | null) {
+  const { sqlClient } = await import('../lib/db')
+  const r2 = (n: number) => Math.round(n * 100) / 100
+  const retDay = i.date && i.date <= today() ? i.date : today()
+  const key = String(i.clientKey || '').trim()
+  if (key) {
+    const [ex] = await sqlClient`select id::text id, number, total::float total from documents
+      where org_id = ${orgId} and client_key = ${key} and type = 'return_in' limit 1` as unknown as Array<any>
+    if (ex) return { ok: true as const, repeated: true as const, id: ex.id, number: ex.number, returned: Number(ex.total) || 0, refund: 0, toDebt: 0 }
+  }
+  if (!i.items?.length) return { ok: false as const, error: 'Добавьте товар из каталога' }
+
+  const { ensureProduct } = await import('./producer.service')
+  const { lineAmount, isIzdelie } = await import('../lib/lineAmount')
+  const pre: any[] = []
+  for (const it of i.items) {
+    const name = String(it.name || '').trim()
+    const qty = Number(it.qty) || 0
+    if (!name || !(qty > 0)) return { ok: false as const, error: `${name || 'Строка'}: впишите количество` }
+    pre.push({ productId: it.productId || (await ensureProduct(name, orgId)), name, qty, unit: it.unit || 'шт',
+      price: it.price != null && Number(it.price) > 0 ? Number(it.price) : undefined,
+      widthCm: it.widthCm != null && Number(it.widthCm) > 0 ? Number(it.widthCm) : undefined })
+  }
+  // Себестоимость — своя у магазина (цена его приходной на день возврата), иначе общий закуп.
+  const { orgCostMap } = await import('../repositories/orgCost.repo')
+  const cost: Record<string, number> = await orgCostMap(orgId, Array.from(new Set(pre.map(l => l.productId))), retDay)
+  const lines: any[] = []
+  for (const l of pre) {
+    const unit = Number(cost[l.productId]) || 0
+    const def = isIzdelie(l.name) && l.widthCm ? unit / l.widthCm : unit   // у изделия цена за см
+    const price = l.price != null ? l.price : def
+    if (!(price > 0)) return { ok: false as const, error: `${l.name}: себестоимости нет — впишите цену возврата` }
+    lines.push({ ...l, price })
+  }
+  const R = r2(lines.reduce((s, l) => s + lineAmount({ name: l.name, qty: l.qty, price: l.price, widthCm: l.widthCm }), 0))
+  if (!(R > 0)) return { ok: false as const, error: 'Сумма возврата 0' }
+
+  // Счета выплаты — только свои; сумма выплат не больше суммы возврата.
+  const own = await sqlClient`select id::text id from cash_accounts where org_id = ${orgId}` as unknown as Array<{ id: string }>
+  const splits = (i.splits || []).map(s => ({ accountId: s.accountId, amount: r2(Number(s.amount) || 0) })).filter(s => s.amount > 0)
+  if (splits.some(s => !own.some(a => a.id === s.accountId))) return { ok: false as const, error: 'Счёт выплаты не найден' }
+  const paid = r2(splits.reduce((s, x) => s + x.amount, 0))
+  if (paid > R + 0.5) return { ok: false as const, error: `К выплате ${Math.round(paid)} ₸ — больше суммы возврата ${Math.round(R)} ₸` }
+  const toDebt = Math.max(0, r2(R - paid))
+  if (toDebt > 0.5 && !i.contactId) return { ok: false as const, error: `Остаток ${Math.round(toDebt)} ₸ без выплаты уйдёт в счёт долга — выберите покупателя` }
+  const contactId = i.contactId || await ensureRetailContragent(orgId)
+
+  const refsRepo = await import('../repositories/refs.repo')
+  const wh = await refsRepo.centralWarehouse(orgId)
+  if (!wh) return { ok: false as const, error: 'Склад магазина не найден' }
+  const note = String(i.comment || '').trim()
+  const comment = `${FREE_RET}${i.seller ? ` · ${i.seller}` : ''}${note ? ` · ${note}` : ''}`
+  const { createReturn } = await import('./document.service')
+  const ret = await createReturn({ orgId, contragentId: contactId, warehouseId: wh.id, lines, date: retDay, comment } as any, 'return_in')
+  if (key) await sqlClient`update documents set client_key = ${key} where id = ${ret.id}`
+  try {
+    for (const s of splits) {
+      await payRepo.insertPayment({ id: randomUUID(), orgId, contragentId: contactId, direction: 'out', amount: String(s.amount), date: retDay,
+        cashAccountId: s.accountId, documentId: ret.id, comment: `${FREE_RET} ${ret.number}` } as any)
+    }
+  } catch (e) {
+    // выплата не прошла — отыгрываем всё: товар не должен встать на склад без денег
+    await sqlClient`delete from payments where document_id = ${ret.id}`
+    await cancelDocument(ret.id).catch(() => {})
+    return { ok: false as const, error: 'Не удалось провести выплату, возврат отменён' }
+  }
+  return { ok: true as const, id: ret.id, number: ret.number, returned: R, refund: paid, toDebt, by: actor?.name || '' }
+}
+
+// Универсальные возвраты за день — для журнала «Чеки» кассы.
+export async function listFreeReturns(orgId: string, date: string) {
+  const { sqlClient } = await import('../lib/db')
+  const rows = await sqlClient`
+    select d.id::text id, d.number, d.total::float total, coalesce(d.comment, '') comment,
+      to_char(d.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ts, coalesce(c.name, '') buyer,
+      (select coalesce(sum(p.amount), 0)::float from payments p where p.document_id = d.id and p.direction = 'out') refund,
+      (select string_agg(distinct a.name, ', ') from payments p join cash_accounts a on a.id = p.cash_account_id
+        where p.document_id = d.id and p.direction = 'out') accounts,
+      (select json_agg(json_build_object('name', pr.name, 'qty', dl.qty::float, 'unit', dl.unit, 'price', dl.price::float,
+          'amount', dl.amount::float, 'widthCm', dl.width_cm::float) order by pr.name)
+        from document_lines dl join products pr on pr.id = dl.product_id where dl.document_id = d.id) lines
+    from documents d left join contragents c on c.id = d.contragent_id
+    where d.org_id = ${orgId} and d.type = 'return_in' and d.status <> 'cancelled' and d.date = ${date}
+      and d.source_order_id is null and d.comment like ${FREE_RET + '%'}
+    order by d.created_at desc` as unknown as Array<any>
+  return { rows: rows.map(r => ({ ...r, lines: r.lines || [] })), total: rows.reduce((s, r) => s + (Number(r.total) || 0), 0) }
+}
+
+// Отмена универсального возврата: накладная сторнируется (товар уходит со склада обратно), выплаты удаляются.
+export async function cancelFreeReturn(orgId: string, docId: string) {
+  const { sqlClient } = await import('../lib/db')
+  const [d] = await sqlClient`select id::text id, number, status, coalesce(comment, '') comment, source_order_id from documents
+    where id = ${docId} and org_id = ${orgId} and type = 'return_in' limit 1` as unknown as Array<any>
+  if (!d || d.source_order_id || !String(d.comment).startsWith(FREE_RET)) return { ok: false as const, error: 'Это не возврат без чека' }
+  if (d.status === 'cancelled') return { ok: true as const, number: d.number }
+  await sqlClient`delete from payments where document_id = ${docId}`
+  await cancelDocument(docId)
+  return { ok: true as const, number: d.number }
+}

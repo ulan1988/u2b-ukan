@@ -21,6 +21,7 @@ import { lineAmount, isIzdelie } from '@/lib/lineAmount'
 import { itemName } from '@/lib/itemName'
 import { extractRal, ralOrdered } from '@/lib/ral'
 import { otherIncomeDay, otherIncome, branchOrders, sellCheck, editCheck, returnSale, exchangeCheck, payDebt, goodsDebts as fetchGoodsDebts, goodsDebtDay, addGoodsDebtBatch, settleGoodsDebt, deleteGoodsDebt, cancelStoreSale, encashment, moveMoney } from '@/lib/api/orders'
+import { freeReturn, freeReturnsDay, cancelFreeReturn } from '@/lib/api/orders'
 import ClientApp from '@/components/portals/ClientApp'
 import { fetchRefs } from '@/lib/api/refs'
 import { logout } from '@/lib/api/auth'
@@ -44,6 +45,8 @@ function StockTag({ qty, unit }: { qty: number | undefined; unit: string }) {
 }
 const qfmt = (n: number) => Number((n || 0).toFixed(3)).toLocaleString('ru-RU')   // кол-во (до 3 знаков, лист по частям)
 const num = (s: string) => Number((s || '').replace(',', '.')) || 0
+// строка «возврата без чека»: cost — себестоимость (подсказка «по себестоимости / цена вручную»)
+type FrRow = { productId: string | null; name: string; unit: string; qty: string; price: string; widthCm?: number; cost: number }
 const norm = (s: string) => (s || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ')
 // Толщина из имени товара: «…0,45мм» → «0,45мм» (для фильтра толщины в каталоге).
 const thickOf = (name: string) => { const m = (name || '').match(/(\d+(?:[.,]\d+)?)\s*мм/i); return m ? m[1].replace('.', ',') + 'мм' : '' }
@@ -157,6 +160,10 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   const [gRet, setGRet] = useState<null | { dir: 'return' | 'giveback'; mode: 'goods' | 'money'; contragentId: string; contragentName: string; rows: { productId: string | null; productName: string; unit: string; left: number; total: number; back: number; paid: number; qty: string }[]; accountId: string; amount: string }>(null)
   const gLock = useRef(false)   // замок от двойного нажатия «Записать»
   const [gExpand, setGExpand] = useState<string>('')   // раскрытый сосед (журнал по нему)
+  // «↩ Возврат без чека»: шторка, каталог для неё, возвраты выбранного дня (журнал «Чеки»)
+  const [fr, setFr] = useState<null | { contactId: string; rows: FrRow[]; pay: Record<string, string>; touched: boolean; note: string; key: string; askAt: number }>(null)
+  const [showFrCatalog, setShowFrCatalog] = useState(false)
+  const [frDay, setFrDay] = useState<{ rows: any[]; total: number }>({ rows: [], total: 0 })
   const [showGCatalog, setShowGCatalog] = useState(false)   // каталог для выбора товара в «долг товаров»
   // каталог на экране
   const [folder, setFolder] = useState(FOLDERS[0].key)
@@ -336,6 +343,83 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
     showMsg(`${gForm.mode === 'give' ? '✓ Записано: отдали в долг' : '✓ Записано: взяли в долг'} · ${items.length} позиц.`)
     setGForm(null); await loadGDebt()
   }
+  // ── «↩ ВОЗВРАТ БЕЗ ЧЕКА» (универсальный возврат, правило владельца 01.12.2026) ─────────────────
+  // Товары набираются из каталога (какой чек их продал — не важно), цена возврата = себестоимость магазина
+  // (правится в строке), деньги — по счетам; товар встаёт на склад возвратной накладной рабочей датой кассы.
+  const loadFr = useCallback(() => {
+    freeReturnsDay(checksDay, user.id)
+      .then((d: any) => setFrDay({ rows: d?.rows || [], total: Number(d?.total) || 0 }))
+      .catch(() => setFrDay({ rows: [], total: 0 }))
+  }, [checksDay, user.id])
+  useEffect(() => { loadFr() }, [loadFr])
+  const frAmt = (r: FrRow) => lineAmount({ name: r.name, qty: num(r.qty), price: num(r.price), widthCm: r.widthCm })
+  const frTotal = fr ? Math.round(fr.rows.reduce((s, r) => s + frAmt(r), 0) * 100) / 100 : 0
+  // Пока кассир не трогал счета — вся сумма стоит на первом (наличка); тронул — как вписал.
+  const frPay = (accId: string) => !fr ? 0 : fr.touched ? num(fr.pay[accId] || '') : (accounts[0]?.id === accId ? frTotal : 0)
+  const frPaid = Math.round(accounts.reduce((s: number, a: any) => s + frPay(a.id), 0) * 100) / 100
+  const frRest = Math.round((frTotal - frPaid) * 100) / 100   // > 0 — без выплаты, в счёт долга покупателя; < 0 — перебор
+  function openFr() {
+    setFr({ contactId: '', rows: [], pay: {}, touched: false, note: '', key: `fr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, askAt: 0 })
+    setShowFrCatalog(true)   // сразу каталог: возврат начинается с товара
+  }
+  function onPickFr(picked: PickedPos[]) {
+    setShowFrCatalog(false)
+    if (!picked.length) return
+    let focus = -1
+    setFr(f => {
+      if (!f) return f
+      const rows = f.rows.map(r => ({ ...r }))
+      for (const p of picked) {
+        const name = (p.name1c || p.oral || '').trim(); if (!name) continue
+        const unit = p.unit || 'шт'
+        const at = rows.findIndex(r => r.name === name)
+        if (at >= 0) { rows[at].qty = String(Number((num(rows[at].qty) + (Number(p.qty) || 0)).toFixed(3)) || ''); if (focus < 0) focus = at; continue }
+        const prod: any = byName[norm(name)]
+        const cost = Number(prod?.orgCost) || Number(prod?.priceIn) || 0
+        const cm = Number(p.widthCm) || (isIzdelie(name) ? Number((/(\d+(?:[.,]\d+)?)\s*см\s*$/i.exec(name) || [])[1]?.replace(',', '.')) || 0 : 0)
+        const price = cm > 0 && isIzdelie(name) ? cost / cm : cost   // у изделия цена за см
+        rows.push({ productId: prod?.id || (p as any).productId || null, name, unit, qty: p.qty ? String(p.qty) : '', price: price > 0 ? String(Number(price.toFixed(6))) : '', widthCm: cm > 0 ? cm : undefined, cost: price })
+        if (focus < 0) focus = rows.length - 1
+      }
+      // умный курсор: сначала туда, где нет цены (себестоимости нет в карточке), иначе в количество первой добавленной
+      const noPrice = rows.findIndex(r => !(num(r.price) > 0))
+      const noQty = rows.findIndex(r => !(num(r.qty) > 0))
+      cursorSoon(noQty >= 0 ? `input[data-fr-qty="${noQty}"]` : noPrice >= 0 ? `input[data-fr-price="${noPrice}"]` : `input[data-fr-qty="${focus}"]`)
+      return { ...f, rows, askAt: 0 }
+    })
+  }
+  const frLock = useRef(false)
+  // Шаг 1 — проверка и контрольный вопрос; шаг 2 (frConfirm) — проводка. Одним касанием возврат не проводится.
+  function frAsk() {
+    if (!fr) return
+    if (!fr.rows.length) { showMsg('⚠ Добавьте товар из каталога'); return }
+    const noQty = fr.rows.find(r => !(num(r.qty) > 0)); if (noQty) { showMsg(`⚠ ${noQty.name}: впишите количество`); return }
+    const noPrice = fr.rows.find(r => !(num(r.price) > 0)); if (noPrice) { showMsg(`⚠ ${noPrice.name}: впишите цену возврата`); return }
+    if (frRest < -0.5) { showMsg(`⚠ К выплате ${money(frPaid)} ₸ — больше суммы возврата ${money(frTotal)} ₸`); return }
+    if (frRest > 0.5 && !fr.contactId) { showMsg(`⚠ ${money(frRest)} ₸ без выплаты уйдёт в счёт долга — выберите покупателя`); return }
+    setFr(f => f ? { ...f, askAt: Date.now() } : f)
+  }
+  async function frConfirm() {
+    if (!fr || frLock.current || !fr.askAt || Date.now() - fr.askAt < 500) return   // первые полсекунды — это второй тап двойного нажатия
+    const items = fr.rows.map(r => ({ productId: r.productId, name: r.name, qty: num(r.qty), unit: r.unit || 'шт', price: num(r.price), widthCm: r.widthCm }))
+    const splits = accounts.map((a: any) => ({ accountId: a.id as string, amount: frPay(a.id) })).filter(s => s.amount > 0)
+    frLock.current = true; setBusy(true)
+    const r = await freeReturn({ uid: user.id, contactId: fr.contactId || undefined, items, splits, date: workDate, seller: seller?.name || '', comment: fr.note, clientKey: fr.key })
+    frLock.current = false; setBusy(false)
+    if (!r.ok) { showMsg('⚠ ' + (r.error || 'Не удалось провести возврат')); setFr(f => f ? { ...f, askAt: 0 } : f); return }
+    showMsg(r.repeated ? `Этот возврат уже был проведён · ${r.number}` : `✓ Возврат ${r.number}: на склад ${items.length} поз. · ${money(r.returned)} ₸${r.refund ? ` · выдано ${money(r.refund)} ₸` : ''}${r.toDebt > 0.5 ? ` · в счёт долга ${money(r.toDebt)} ₸` : ''}`)
+    setFr(null); loadFr(); load()
+  }
+  async function frCancel(d: any) {
+    if (frLock.current) return
+    if (!confirm(`Отменить возврат № ${d.number} на ${money(Number(d.total) || 0)} ₸?\n\nТовар уйдёт со склада обратно${Number(d.refund) > 0 ? `, выплата ${money(Number(d.refund))} ₸ вернётся на счёт (${d.accounts || 'счёт'})` : ''}.`)) return
+    frLock.current = true; setBusy(true)
+    const r = await cancelFreeReturn(d.id, user.id)
+    frLock.current = false; setBusy(false)
+    if (!r.ok) { showMsg('⚠ ' + (r.error || 'Не удалось отменить')); return }
+    showMsg(`✓ Возврат ${d.number} отменён`); loadFr()
+  }
+
   // Открыть чек соседа: dir='return' — мы гасим свой долг, 'giveback' — сосед гасит свой. Нажатая позиция уже
   // отмечена на весь остаток, остальные пустые — впишите количество там, где тоже возвращают.
   function openGRet(g: any, dir: 'return' | 'giveback', picked?: any) {
@@ -922,6 +1006,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   const dayFeed = [
     ...soldDay.map((o: any) => ({ kind: 'check' as const, t: tsOf(o.delivered || o.createdAt), o })),
     ...(chkQn ? [] : oiDay.rows.map((r: any) => ({ kind: 'oi' as const, t: tsOf(r.ts), r }))),
+    ...(chkQn ? [] : frDay.rows.map((d: any) => ({ kind: 'fr' as const, t: tsOf(d.ts), d }))),
   ].sort((a, b) => b.t - a.t)
 
   const daySum = soldDay.reduce((s: number, o: any) => s + cardTotal(o), 0)
@@ -1301,10 +1386,12 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
               <div style={{ background: '#fff', borderRadius: 12, padding: '10px 12px', boxShadow: '0 0 0 1px #e6e2dc', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <button onClick={() => setChecksDay(localDay())} style={{ border: checksDay === localDay() ? 'none' : '1.5px solid #e6e2dc', background: checksDay === localDay() ? PRIMARY : '#fff', color: checksDay === localDay() ? '#fff' : DARK, borderRadius: 9, padding: '8px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: 700 }}>Сегодня</button>
                 <input type="date" value={checksDay} max={localDay()} onChange={e => setChecksDay(e.target.value || localDay())} style={{ border: '1.5px solid #e6e2dc', borderRadius: 9, padding: '7px 10px', fontFamily: 'inherit', fontSize: 13.5, color: DARK }} />
+                <button data-fr-open onClick={openFr} title="Вернуть товар без поиска чека: товары из каталога, деньги со счёта" style={{ border: `1.5px solid ${PRIMARY}`, background: '#fff', color: PRIMARY, borderRadius: 9, padding: '8px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13.5, fontWeight: 800, whiteSpace: 'nowrap' }}>↩ Возврат без чека</button>
                 <div style={{ marginLeft: 'auto', textAlign: 'right' }}>
                   <div style={{ fontSize: 10.5, color: '#a09889' }}>{chkQn ? 'найдено' : ''} {soldDay.length} чек.{oiDay.total > 0 ? ' + прочий доход' : ''}</div>
                   <div style={{ fontSize: 14.5, fontWeight: 800 }}>{money(daySum)} ₸</div>
                   {oiDay.total > 0 && <div style={{ fontSize: 12, fontWeight: 800, color: '#7a3aaa' }}>+ {money(oiDay.total)} ₸</div>}
+                  {!chkQn && frDay.total > 0 && <div style={{ fontSize: 12, fontWeight: 800, color: PRIMARY }}>− {money(frDay.total)} ₸ возврат</div>}
                 </div>
               </div>
               {/* поиск чека по коду (последние цифры телефона) или номеру — по всем дням */}
@@ -1312,8 +1399,32 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                 <input value={chkQ} inputMode="numeric" onChange={e => setChkQ(e.target.value)} placeholder="🔍 код чека (цифры телефона) или № чека" style={{ ...inp, flex: 1 }} />
                 {chkQ && <button onClick={() => setChkQ('')} style={{ border: 'none', background: '#f7f5f2', color: '#8a8377', borderRadius: 8, padding: '8px 11px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13 }}>✕</button>}
               </div>
-              {soldDay.length === 0 && oiDay.rows.length === 0 && <div style={{ background: '#fff', borderRadius: 12, padding: 30, textAlign: 'center', boxShadow: '0 0 0 1px #e6e2dc', color: '#8a8377' }}>{chkQn ? 'По этому коду чеков нет' : checksDay === localDay() ? 'Сегодня продаж ещё нет' : 'За этот день продаж нет'}</div>}
+              {soldDay.length === 0 && oiDay.rows.length === 0 && frDay.rows.length === 0 && <div style={{ background: '#fff', borderRadius: 12, padding: 30, textAlign: 'center', boxShadow: '0 0 0 1px #e6e2dc', color: '#8a8377' }}>{chkQn ? 'По этому коду чеков нет' : checksDay === localDay() ? 'Сегодня продаж ещё нет' : 'За этот день продаж нет'}</div>}
               {dayFeed.map((it: any) => {
+                if (it.kind === 'fr') {
+                  const d = it.d
+                  return (
+                    <div key={d.id} data-fr-row={d.number} style={{ background: '#fdf6f3', borderRadius: 12, padding: 12, boxShadow: '0 0 0 1px #f0d5c8', display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 700, color: PRIMARY }}>№ {d.number}</span>
+                          <span style={{ fontSize: 11.5, color: '#a09889' }}>{fmtTime(d.ts)}</span>
+                          <span style={{ fontSize: 11, fontWeight: 800, color: PRIMARY, background: '#fbe6dc', borderRadius: 6, padding: '2px 7px' }}>↩ возврат без чека</span>
+                        </div>
+                        <div style={{ fontSize: 12.5, color: '#6b645b', marginTop: 3 }}>
+                          {d.buyer || 'Розничный покупатель'} · {Number(d.refund) > 0 ? `выдано ${money(Number(d.refund))} ₸ (${d.accounts || 'счёт'})` : 'без выдачи денег'}{Number(d.total) - Number(d.refund) > 0.5 ? ` · в счёт долга ${money(Number(d.total) - Number(d.refund))} ₸` : ''}
+                        </div>
+                        <div style={{ fontSize: 12.5, color: DARK, marginTop: 4, lineHeight: 1.5 }}>
+                          {(d.lines || []).map((l: any, k: number) => <div key={k}>{l.name} — <b>{qfmt(Number(l.qty) || 0)}</b> {l.unit || 'шт'} × {money(Number(l.price) || 0)}</div>)}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <b style={{ fontSize: 15, color: PRIMARY, whiteSpace: 'nowrap' }}>− {money(Number(d.total) || 0)} ₸</b>
+                        <div><button onClick={() => frCancel(d)} disabled={busy} title="Отменить возврат" style={{ border: 'none', background: 'none', color: '#b9b2a6', cursor: 'pointer', fontSize: 15, padding: '6px 0 0' }}>🗑</button></div>
+                      </div>
+                    </div>
+                  )
+                }
                 if (it.kind === 'oi') {
                   const r = it.r
                   return (
@@ -2109,6 +2220,119 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
       })()}
 
       {/* ВЗЯЛИ / ОТДАЛИ ТОВАР В ДОЛГ — шторка: сосед (свой контрагент) + товар + кол-во */}
+      {/* ↩ ВОЗВРАТ БЕЗ ЧЕКА — шторка: покупатель (необязательно) · товары из каталога (кол-во, цена, сумма) · счета выплаты. */}
+      {fr && (() => {
+        const setRow = (i: number, patch: Partial<FrRow>) => setFr(f => f ? { ...f, askAt: 0, rows: f.rows.map((r, k) => k === i ? { ...r, ...patch } : r) } : f)
+        const dropRow = (i: number) => setFr(f => f ? { ...f, askAt: 0, rows: f.rows.filter((_, k) => k !== i) } : f)
+        // правка счёта: до первой правки вся сумма стоит на первом счёте — фиксируем это и дальше правим вручную
+        const setPay = (accId: string, v: string) => setFr(f => {
+          if (!f) return f
+          const base: Record<string, string> = f.touched ? { ...f.pay } : Object.fromEntries(accounts.map((a: any, k: number) => [a.id, k === 0 && frTotal > 0 ? String(frTotal) : '']))
+          return { ...f, askAt: 0, touched: true, pay: { ...base, [accId]: v } }
+        })
+        const allTo = (accId: string) => setFr(f => f ? { ...f, askAt: 0, touched: true, pay: Object.fromEntries(accounts.map((a: any) => [a.id, a.id === accId ? String(frTotal) : ''])) } : f)
+        const close = () => { if (!fr.rows.length || confirm('Закрыть возврат? Набранные товары не сохранятся.')) setFr(null) }
+        const buyer = cags.find((c: any) => c.id === fr.contactId)?.name || 'Розничный покупатель'
+        const ready = fr.rows.length > 0 && frTotal > 0
+        return (
+        <div onClick={() => { if (!fr.rows.length) setFr(null) }} style={{ position: 'fixed', inset: 0, background: 'rgba(38,35,31,.45)', zIndex: 400, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+          <div data-fr onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: '16px 16px 0 0', width: '100%', maxWidth: 760, maxHeight: '94vh', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid #f1ede8', display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 15, fontWeight: 800 }}>↩ Возврат без чека</div>
+                <div style={{ fontSize: 12, color: '#8a8377' }}>товар — на склад, деньги — со счёта{backdated ? ` · днём ${workDate.split('-').reverse().join('.')}` : ''}</div>
+              </div>
+              <button onClick={close} style={{ border: 'none', background: '#f7f5f2', color: '#6b645b', borderRadius: 9, padding: '8px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 14 }}>✕</button>
+            </div>
+            <div style={{ padding: '12px 14px 0', display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0 }}>
+              <div>
+                <div style={{ fontSize: 11.5, color: '#8a8377', fontWeight: 700, marginBottom: 4 }}>ПОКУПАТЕЛЬ <span style={{ fontWeight: 500 }}>· можно не выбирать</span></div>
+                <ContragentPicker contragents={cags} value={fr.contactId} onPick={(c: any) => setFr(f => f ? { ...f, askAt: 0, contactId: c?.id || '' } : f)} placeholder="Розничный покупатель" />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ flex: 1, fontSize: 11.5, color: '#8a8377', fontWeight: 700 }}>ТОВАРЫ{fr.rows.length ? ` · ${fr.rows.length} позиц.` : ''}</div>
+                <button type="button" onClick={() => setShowFrCatalog(true)} style={{ border: `1.5px solid ${PRIMARY}`, background: '#fff', color: PRIMARY, borderRadius: 9, padding: '8px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap' }}>📖 {fr.rows.length ? 'Добавить ещё' : 'Выбрать из каталога'}</button>
+              </div>
+            </div>
+            <div style={{ padding: '4px 14px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
+              {fr.rows.length === 0 && (
+                <div onClick={() => setShowFrCatalog(true)} style={{ margin: '8px 0', padding: '18px 12px', border: '1.5px dashed #d9d3ca', borderRadius: 12, textAlign: 'center', color: '#8a8377', fontSize: 13, cursor: 'pointer' }}>
+                  Выберите в каталоге, что вернули, — товары встанут сюда строками. Цена возврата подставится по себестоимости, её можно поправить.
+                </div>
+              )}
+              {fr.rows.length > 0 && (
+                <div style={{ display: 'flex', gap: 8, fontSize: 10.5, color: '#a09889', fontWeight: 700, padding: '6px 0 2px' }}>
+                  <span style={{ flex: 1 }}>ТОВАР</span><span style={{ width: 70, textAlign: 'right' }}>КОЛ-ВО</span><span style={{ width: 92, textAlign: 'right' }}>ЦЕНА</span><span style={{ width: 86, textAlign: 'right' }}>СУММА</span><span style={{ width: 20 }} />
+                </div>
+              )}
+              {fr.rows.map((r, i) => {
+                const manual = r.cost > 0 && Math.abs(num(r.price) - r.cost) > 0.005
+                return (
+                <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', borderTop: i ? '1px solid #f6f3f0' : 'none' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>{r.name}</div>
+                    <div style={{ fontSize: 11, color: manual ? '#b5651d' : '#a09889' }}>
+                      {r.cost > 0 ? (manual ? <>цена вручную · себест. {money(r.cost)} <span onClick={() => setRow(i, { price: String(Number(r.cost.toFixed(6))) })} style={{ cursor: 'pointer', textDecoration: 'underline' }}>↺ вернуть</span></> : `по себестоимости${r.widthCm ? ' · за см' : ''}`) : 'себестоимости нет — впишите цену'}
+                    </div>
+                  </div>
+                  <input data-fr-qty={i} value={r.qty} inputMode="decimal" placeholder="0"
+                    onChange={e => setRow(i, { qty: e.target.value.replace(/[^0-9.,]/g, '') })} onFocus={e => e.target.select()}
+                    onKeyDown={enterTo(`input[data-fr-price="${i}"]`) as any}
+                    style={{ ...inp, width: 70, flexShrink: 0, fontSize: 16, fontWeight: 800, borderColor: num(r.qty) > 0 ? PRIMARY : '#e0a48d' }} />
+                  <input data-fr-price={i} value={r.price} inputMode="decimal" placeholder="цена"
+                    onChange={e => setRow(i, { price: e.target.value.replace(/[^0-9.,]/g, '') })} onFocus={e => e.target.select()}
+                    onKeyDown={enterTo(`input[data-fr-qty="${i + 1}"]`) as any}
+                    style={{ ...inp, width: 92, flexShrink: 0, fontSize: 14, borderColor: num(r.price) > 0 ? '#e6e2dc' : '#e0a48d' }} />
+                  <b style={{ width: 86, flexShrink: 0, textAlign: 'right', fontSize: 14 }}>{money(frAmt(r))}</b>
+                  <button onClick={() => dropRow(i)} title="Убрать строку" style={{ border: 'none', background: 'none', color: '#c88', cursor: 'pointer', fontSize: 17, padding: '4px 2px', flexShrink: 0, width: 20 }}>✕</button>
+                </div>
+                )
+              })}
+            </div>
+            <div style={{ padding: '10px 14px 14px', display: 'flex', flexDirection: 'column', gap: 9, borderTop: '1px solid #f1ede8', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline' }}>
+                <span style={{ fontSize: 12.5, color: '#6b645b' }}>К возврату{fr.rows.length ? ` · ${fr.rows.length} позиц.` : ''}</span>
+                <b style={{ marginLeft: 'auto', fontSize: 20 }}>{money(frTotal)} ₸</b>
+              </div>
+              {ready && <>
+                <div style={{ fontSize: 11.5, color: '#8a8377', fontWeight: 700 }}>С КАКОГО СЧЁТА ВЫДАТЬ ДЕНЬГИ</div>
+                {accounts.map((a: any) => (
+                  <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600 }}>{a.name}</span>
+                    <button type="button" onClick={() => allTo(a.id)} style={{ border: '1.5px solid #e6e2dc', background: frPay(a.id) >= frTotal - 0.005 ? '#eef7f1' : '#fff', color: frPay(a.id) >= frTotal - 0.005 ? GREEN : '#6b645b', borderRadius: 8, padding: '7px 10px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: 700 }}>всё</button>
+                    <input data-fr-pay={a.id} value={fr.touched ? (fr.pay[a.id] || '') : (frPay(a.id) ? String(frPay(a.id)) : '')} inputMode="decimal" placeholder="0"
+                      onChange={e => setPay(a.id, e.target.value.replace(/[^0-9.,]/g, ''))} onFocus={e => e.target.select()}
+                      style={{ ...inp, width: 120, flexShrink: 0, fontSize: 15 }} />
+                  </div>
+                ))}
+                {Math.abs(frRest) > 0.5 && (
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: frRest < 0 ? '#c0392b' : '#b5651d' }}>
+                    {frRest < 0 ? `перебор ${money(-frRest)} ₸ — выдаёте больше суммы возврата` : `${money(frRest)} ₸ без выплаты — уйдёт в счёт долга покупателя${fr.contactId ? '' : ' (выберите покупателя)'}`}
+                  </div>
+                )}
+              </>}
+              {fr.askAt ? (
+                <div data-fr-ask style={{ background: '#fdf3ee', border: `1.5px solid ${PRIMARY}`, borderRadius: 12, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 800, marginBottom: 2 }}>Провести возврат на {money(frTotal)} ₸?</div>
+                  <div style={{ fontSize: 12.5, color: '#6b645b', marginBottom: 9 }}>
+                    {fr.rows.length} позиц. встанут на склад · {frPaid > 0 ? `выдать ${accounts.filter((a: any) => frPay(a.id) > 0).map((a: any) => `${money(frPay(a.id))} ₸ (${a.name})`).join(' + ')}` : 'без выдачи денег'}{frRest > 0.5 ? ` · ${money(frRest)} ₸ в счёт долга` : ''} · {buyer}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button onClick={() => setFr(f => f ? { ...f, askAt: 0 } : f)} style={{ flex: 1, border: '1.5px solid #e6e2dc', background: '#fff', color: DARK, borderRadius: 11, padding: '12px 8px', cursor: 'pointer', fontSize: 14.5, fontWeight: 700, fontFamily: 'inherit' }}>✕ Нет</button>
+                    <button data-fr-yes disabled={busy} onClick={frConfirm} style={{ flex: 2, border: 'none', background: busy ? '#cbb5a8' : PRIMARY, color: '#fff', borderRadius: 11, padding: '12px 8px', cursor: busy ? 'default' : 'pointer', fontSize: 14.5, fontWeight: 800, fontFamily: 'inherit' }}>{busy ? '…' : '✓ Да, провести возврат'}</button>
+                  </div>
+                </div>
+              ) : (
+                <button data-fr-go disabled={busy || !ready} onClick={frAsk} style={{ border: 'none', background: (busy || !ready) ? '#cbb5a8' : PRIMARY, color: '#fff', borderRadius: 12, padding: '14px 8px', cursor: (busy || !ready) ? 'default' : 'pointer', fontSize: 15.5, fontWeight: 800, fontFamily: 'inherit' }}>
+                  {!fr.rows.length ? 'Сначала выберите товары' : `↩ Сделать возврат · ${money(frTotal)} ₸`}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+        )
+      })()}
+
       {/* ВЗЯЛИ / ОТДАЛИ В ДОЛГ — ЧЕК: сосед + все выбранные в каталоге товары строками, количество правится в строке. */}
       {gForm && (() => {
         const give = gForm.mode === 'give'; const acc = give ? BLUE : PRIMARY
@@ -2381,6 +2605,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
       )}
       {showCatalog && <StoreCatalog orgId={user.orgId} onPick={addFromCatalog} onClose={() => setShowCatalog(false)} />}
       {showGCatalog && <StoreCatalog orgId={user.orgId} onPick={onPickGForm} onClose={() => setShowGCatalog(false)} />}
+      {showFrCatalog && <StoreCatalog orgId={user.orgId} onPick={onPickFr} onClose={() => { setShowFrCatalog(false); setFr(f => (f && !f.rows.length ? null : f)) }} />}
       <PushSetup />
     </div>
   )

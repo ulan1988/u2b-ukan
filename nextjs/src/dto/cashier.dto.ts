@@ -155,3 +155,20 @@ export const otherIncomeSchema = z.object({
   date: z.string().optional(),
   hqPct: z.coerce.number().positive().max(1).optional(),
 })
+
+// «↩ Возврат без чека» (универсальный возврат кассы магазина): товары из каталога, счета выплаты.
+// price — цена возврата за единицу (у изделия — за см); пусто → себестоимость магазина.
+// splits — сколько с какого счёта вернуть; остаток без выплаты уходит в счёт долга покупателя (contactId обязателен).
+export const freeReturnSchema = z.object({
+  uid: z.string().uuid().optional(),
+  contactId: z.string().uuid().optional(),
+  items: z.array(z.object({
+    productId: z.string().uuid().nullish(), name: z.string().min(1).max(300), qty: z.coerce.number().positive(),
+    unit: z.string().max(20).optional(), price: z.coerce.number().min(0).optional(), widthCm: z.coerce.number().positive().optional(),
+  })).min(1).max(200),
+  splits: z.array(z.object({ accountId: z.string().uuid(), amount: z.coerce.number().positive() })).optional().default([]),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  seller: z.string().max(80).optional().default(''),
+  comment: z.string().max(200).optional().default(''),
+  clientKey: z.string().max(80).optional().default(''),
+})

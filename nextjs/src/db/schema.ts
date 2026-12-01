@@ -274,6 +274,7 @@ export const documents = pgTable('documents', {
   transit: boolean('transit').notNull().default(false),   // сквозная (drop-ship) — товар мимо склада (оранжевая метка)
   contragentAccepted: boolean('contragent_accepted').notNull().default(false), // принял ли контрагент документ/возврат в своём кабинете
   createdBy: uuid('created_by').references(() => users.id),
+  clientKey: text('client_key'),                          // ключ операции кассы (возврат без чека): повторное нажатие не задваивает
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 }, t => ({
