@@ -14,7 +14,7 @@ const todayYMD = () => { const d = new Date(); const p = (x: number) => String(x
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
 const dmy = (d: string) => String(d || '').slice(0, 10).split('-').reverse().join('.')
 
-export default function LogistShift() {
+export default function LogistShift({ uid }: { uid?: string }) {
   const [date, setDate] = useState(todayYMD())
   const [rows, setRows] = useState<Row[]>([])
   const [report, setReport] = useState<any>(null)
@@ -32,17 +32,17 @@ export default function LogistShift() {
   const say = (t: string) => { setMsg(t); setTimeout(() => setMsg(''), 4000) }
   const load = useCallback(async () => {
     setLoading(true)
-    const d: any = await getDraft(date)
+    const d: any = await getDraft(date, uid)
     setRows((d.rows || []) as Row[]); setReport(d.report || null)
-    setPast(await pastDrafts() as any); setLoading(false)
-  }, [date])
+    setPast(await pastDrafts(uid) as any); setLoading(false)
+  }, [date, uid])
   useEffect(() => { load() }, [load])
 
   async function add() {
     if (!draft.name.trim()) { say('Впиши товар'); return }
     setBusy(true)
     await addRow({ ...draft, qtyIn: Number(String(draft.qtyIn).replace(',', '.')) || 0,
-      qtyOut: Number(String(draft.qtyOut).replace(',', '.')) || 0 }, date)
+      qtyOut: Number(String(draft.qtyOut).replace(',', '.')) || 0 }, date, uid)
     setDraft({ name: '', qtyIn: '', fromWho: '', commentIn: '', toWho: '', qtyOut: '', invoiceNum: '' })
     await load(); setBusy(false); say('✓ Строка добавлена')
   }
@@ -56,7 +56,7 @@ export default function LogistShift() {
   async function send() {
     if (!rows.filter(r => r.name).length) { say('В отчёте нет строк'); return }
     if (!confirm(`Сдать смену за ${dmy(date)}? Бухгалтер увидит её как «Новый».`)) return
-    setBusy(true); await closeShift(date); await load(); setBusy(false); say('✓ Смена сдана')
+    setBusy(true); await closeShift(date, uid); await load(); setBusy(false); say('✓ Смена сдана')
   }
 
   const sent = report?.status && report.status !== 'draft'

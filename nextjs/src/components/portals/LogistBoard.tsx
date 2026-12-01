@@ -283,7 +283,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
       {/* Пуш-уведомления: подписка самого логиста (как в старом кабинете). Админ, открывший кабинет «от имени», не подписывается. */}
       {!admin && !viewAs && <PushSetup />}
       {tab === 'stock' && <LogistStock uid={uid} />}
-      {tab === 'shift' && <LogistShift />}
+      {tab === 'shift' && <LogistShift uid={uid} />}
       {tab === 'history' && <LogistHistory uid={uid} adminOrgId={adminOrgId} />}
       {tab === 'board' && <div className="kpis">
         <span className="kpi">В работе <b>{shown.filter(c => !c.info).length}</b></span>

@@ -12,14 +12,18 @@ async function ensureDraft(orgId: string, logistId: string, date: string) {
   return created
 }
 
-export async function getDraft(actor: Session, date?: string) {
+// ЧТЕНИЕ СМЕНУ НЕ СОЗДАЁТ (правка 01.12.2026): раньше каждый открытый день заводил пустой черновик — и у логиста,
+// и у админа, открывшего кабинет «от имени» (он видел СВОИ пустые смены вместо смен логиста). Черновик появляется
+// при первой строке. Сданная смена дня показывается как есть (её статус не «черновик»).
+type Who = { id: string; orgId: string }
+export async function getDraft(actor: Who, date?: string) {
   const d = date || today()
-  const draft = await ensureDraft(actor.orgId, actor.id, d)
-  const rows = await repo.rowsByReport(draft.id)
-  return { report: draft, rows }
+  const [rep] = await repo.reportsForDay(actor.orgId, actor.id, d)
+  if (!rep) return { report: null, rows: [] }
+  return { report: rep, rows: await repo.rowsByReport(rep.id) }
 }
 
-export async function addRow(actor: Session, row: any, date?: string) {
+export async function addRow(actor: Who, row: any, date?: string) {
   const draft = await ensureDraft(actor.orgId, actor.id, date || today())
   const [r] = await repo.addRow({
     reportId: draft.id, posId: row.posId || null,
@@ -39,10 +43,11 @@ export const updateRow = (id: string, row: any) => repo.updateRow(id, {
   toWho: row.toWho || '', qtyOut: String(row.qtyOut || 0), commentOut: row.commentOut || '', invoiceNum: row.invoiceNum || '',
 })
 
-export const pastDrafts = (actor: Session) => repo.pastDrafts(actor.orgId, actor.id, today())
+// Прошлые несданные смены — только те, где есть строки (пустые заготовки не показываем).
+export const pastDrafts = async (actor: Who) => (await repo.pastDrafts(actor.orgId, actor.id, today())).filter((r: any) => Number(r.rowCount) > 0)
 
 // Логист закрывает/сдаёт смену → 'processing' (бухгалтер видит как «Новый»).
-export async function closeShift(actor: Session, date?: string) {
+export async function closeShift(actor: Who, date?: string) {
   const draft = await ensureDraft(actor.orgId, actor.id, date || today())
   const [r] = await repo.setStatus(draft.id, 'processing')
   return r

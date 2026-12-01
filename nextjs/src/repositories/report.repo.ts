@@ -10,6 +10,11 @@ export const draftForDay = (orgId: string, logistId: string, date: string) =>
     eq(dailyReports.date, date), eq(dailyReports.status, 'draft'),
   )).limit(1)
 
+// Смена логиста за день в ЛЮБОМ статусе: черновик первым, иначе последняя сданная (её показываем только для чтения).
+export const reportsForDay = (orgId: string, logistId: string, date: string) =>
+  db.select().from(dailyReports).where(and(eq(dailyReports.orgId, orgId), eq(dailyReports.logistId, logistId), eq(dailyReports.date, date)))
+    .orderBy(sql`case when ${dailyReports.status} = 'draft' then 0 else 1 end`, desc(dailyReports.createdAt))
+
 export const createReport = (v: typeof dailyReports.$inferInsert) => db.insert(dailyReports).values(v).returning()
 export const rowsByReport = (reportId: string) =>
   db.select().from(dailyReportRows).where(eq(dailyReportRows.reportId, reportId))
@@ -33,7 +38,8 @@ export const updateRow = (id: string, patch: Partial<typeof dailyReportRows.$inf
 export const pastDrafts = (orgId: string, logistId: string, todayStr: string) =>
   db.select({
     id: dailyReports.id, date: dailyReports.date,
-    rowCount: sql<number>`(select count(*)::int from ${dailyReportRows} where ${dailyReportRows.reportId} = ${dailyReports.id})`,
+    // имена таблиц пишем явно: в запросе по одной таблице Drizzle опускает префикс, и условие сравнивало бы строку саму с собой (счётчик всегда 0)
+    rowCount: sql<number>`(select count(*)::int from daily_report_rows w where w.report_id = daily_reports.id)`,
   }).from(dailyReports).where(and(
     eq(dailyReports.orgId, orgId), eq(dailyReports.logistId, logistId),
     eq(dailyReports.status, 'draft'), lt(dailyReports.date, todayStr),
