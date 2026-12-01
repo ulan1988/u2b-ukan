@@ -1,6 +1,7 @@
 'use client'
 // СМЕНА ЛОГИСТА (суточный отчёт) в новом кабинете. ПОРЯДОК КОЛОНОК (слово владельца 01.12.2026):
-// товар · шт (взял) · от кого · коммент · кому · шт (отдал); № накладной — в конце. Строка приезжает САМА, когда логист
+// товар · шт (взял) · от кого · 💬 коммент (свёрнут за иконкой) · кому · шт (отдал). Колонки «накладная» нет:
+// номер логист пишет в коммент; номер, проставленный программой (филиал отдал сам), виден под комментом. Строка приезжает САМА, когда логист
 // отмечает позицию «Доставлено» (order.service.addDeliveryToShift), и ложится в смену ЗА ДЕНЬ
 // ДОСТАВКИ (правило рабочей даты). Руками можно дописать свои строки.
 // Движение отчёта: черновик → «Сдать смену» → бухгалтер видит «Новый» → «Принят».
@@ -21,6 +22,11 @@ export default function LogistShift() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  // КОММЕНТ СВЁРНУТ ЗА БОЛЬШОЙ ИКОНКОЙ (слово владельца 01.12.2026): логист изредка пишет туда номер накладной,
+  // отдельной колонки «накладная» нет. Выбор «показать / скрыть» помнится на устройстве.
+  const [showCm, setShowCm] = useState(false)
+  useEffect(() => { try { setShowCm(localStorage.getItem('u2b_lsh_cm') === '1') } catch {} }, [])
+  const toggleCm = () => setShowCm(v => { try { localStorage.setItem('u2b_lsh_cm', v ? '0' : '1') } catch {} ; return !v })
   const [draft, setDraft] = useState<any>({ name: '', qtyIn: '', fromWho: '', commentIn: '', toWho: '', qtyOut: '', invoiceNum: '' })
 
   const say = (t: string) => { setMsg(t); setTimeout(() => setMsg(''), 4000) }
@@ -73,9 +79,9 @@ export default function LogistShift() {
         <div className="tbl">
           <div className="hd">
             <span className="c2">товар</span><span className="c3">шт</span>
-            <span className="c1">от кого</span><span className="cm">коммент</span>
+            <span className="c1">от кого</span><button type="button" className={'cmb ' + (showCm ? 'cm' : 'cmx')} data-cm-toggle onClick={toggleCm} title={showCm ? 'скрыть комментарий' : 'показать комментарий'}>💬{showCm ? <i> коммент ✕</i> : null}</button>
             <span className="c4">кому</span><span className="c5">шт</span>
-            <span className="c6">накладная</span><span className="c7" />
+            <span className="c7" />
           </div>
           {rows.length === 0 && <div className="empty">Пока пусто. Строка появится сама, когда отметишь позицию «Доставлено».</div>}
           {rows.map(r => (
@@ -83,10 +89,14 @@ export default function LogistShift() {
               <input className="c2" defaultValue={r.name} disabled={sent} onBlur={e => e.target.value !== r.name && save(r, { name: e.target.value })} />
               <input className="c3 num" defaultValue={String(Number(r.qtyIn) || 0)} disabled={sent} onBlur={e => save(r, { qtyIn: Number(e.target.value.replace(',', '.')) || 0 })} />
               <input className="c1" defaultValue={r.fromWho} disabled={sent} onBlur={e => e.target.value !== r.fromWho && save(r, { fromWho: e.target.value })} />
-              <input className="cm" defaultValue={r.commentIn || ''} disabled={sent} onBlur={e => e.target.value !== (r.commentIn || '') && save(r, { commentIn: e.target.value })} />
+              {showCm
+                ? <span className="cm cmw">
+                    <input defaultValue={r.commentIn || ''} disabled={sent} placeholder="коммент / № накладной" onBlur={e => e.target.value !== (r.commentIn || '') && save(r, { commentIn: e.target.value })} />
+                    {r.invoiceNum && <small>№ {r.invoiceNum}</small>}
+                  </span>
+                : <span className="cmx" onClick={toggleCm} title={[r.commentIn, r.invoiceNum].filter(Boolean).join(' · ')}>{(r.commentIn || r.invoiceNum) ? '💬' : ''}</span>}
               <input className="c4" defaultValue={r.toWho} disabled={sent} onBlur={e => e.target.value !== r.toWho && save(r, { toWho: e.target.value })} />
               <input className="c5 num" defaultValue={String(Number(r.qtyOut) || 0)} disabled={sent} onBlur={e => save(r, { qtyOut: Number(e.target.value.replace(',', '.')) || 0 })} />
-              <input className="c6" defaultValue={r.invoiceNum} disabled={sent} onBlur={e => e.target.value !== r.invoiceNum && save(r, { invoiceNum: e.target.value })} />
               <span className="c7">{!sent && <button className="x" onClick={() => del(r)} title="убрать строку">✕</button>}</span>
             </div>
           ))}
@@ -95,10 +105,11 @@ export default function LogistShift() {
               <input className="c2" placeholder="товар" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
               <input className="c3 num" placeholder="0" value={draft.qtyIn} onChange={e => setDraft({ ...draft, qtyIn: e.target.value.replace(/[^0-9.,]/g, '') })} />
               <input className="c1" placeholder="от кого" value={draft.fromWho} onChange={e => setDraft({ ...draft, fromWho: e.target.value })} />
-              <input className="cm" placeholder="коммент" value={draft.commentIn} onChange={e => setDraft({ ...draft, commentIn: e.target.value })} />
+              {showCm
+                ? <input className="cm" placeholder="коммент / № накладной" value={draft.commentIn} onChange={e => setDraft({ ...draft, commentIn: e.target.value })} />
+                : <span className="cmx" />}
               <input className="c4" placeholder="кому" value={draft.toWho} onChange={e => setDraft({ ...draft, toWho: e.target.value })} />
               <input className="c5 num" placeholder="0" value={draft.qtyOut} onChange={e => setDraft({ ...draft, qtyOut: e.target.value.replace(/[^0-9.,]/g, '') })} />
-              <input className="c6" placeholder="№" value={draft.invoiceNum} onChange={e => setDraft({ ...draft, invoiceNum: e.target.value })} />
               <span className="c7"><button className="add" disabled={busy} onClick={add}>＋</button></span>
             </div>
           )}
@@ -129,7 +140,7 @@ const CSS = `
 .lsh .hint{opacity:.9}
 .lsh .go{border:none;background:var(--ok);color:#fff;border-radius:7px;padding:7px 13px;font-size:12.5px;font-weight:800;cursor:pointer;font-family:inherit}
 .lsh .empty{color:#fff;opacity:.85;padding:12px 2px}
-.lsh .tbl{background:var(--surface);border-radius:12px;overflow:hidden;max-width:1120px}
+.lsh .tbl{background:var(--surface);border-radius:12px;overflow:hidden;max-width:1000px}
 .lsh .hd,.lsh .rw{display:flex;gap:6px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line2)}
 .lsh .hd{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--faint);font-weight:700;background:var(--surface2)}
 .lsh .rw.auto{background:var(--accent-soft)}
@@ -137,7 +148,13 @@ const CSS = `
 .lsh .rw input{border:1px solid transparent;background:transparent;border-radius:6px;padding:5px 7px;font-size:13px;font-family:inherit;color:var(--text);min-width:0}
 .lsh .rw input:focus{outline:none;border-color:var(--accent);background:var(--surface)}
 .lsh .rw input:disabled{color:var(--muted)}
-.lsh .c1{flex:1 1 130px} .lsh .c2{flex:2 1 220px} .lsh .c4{flex:1 1 130px} .lsh .c6{flex:0 1 110px} .lsh .cm{flex:1 1 120px}
+.lsh .c1{flex:1 1 130px} .lsh .c2{flex:2 1 220px} .lsh .c4{flex:1 1 130px} .lsh .cm{flex:1.4 1 170px;min-width:0} .lsh .cmx{flex:0 0 44px;text-align:center;cursor:pointer;font-size:15px;opacity:.75}
+.lsh .cmb{border:none;background:var(--accent-soft);border-radius:9px;cursor:pointer;font-size:26px;line-height:1;padding:3px 5px;font-family:inherit;text-align:left;opacity:1}
+.lsh .cmb.cmx{text-align:center}
+.lsh .cmb i{font-style:normal;font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--faint);font-weight:700;vertical-align:middle}
+.lsh .cmw{display:flex;flex-direction:column}
+.lsh .cmw input{width:100%}
+.lsh .cmw small{font-size:11px;color:var(--muted);padding:0 7px 2px}
 .lsh .c3,.lsh .c5{flex:0 0 68px;text-align:right}
 .lsh .c7{flex:0 0 28px;text-align:center}
 .lsh .num{font-variant-numeric:tabular-nums;font-weight:700}

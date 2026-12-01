@@ -16,6 +16,7 @@ import LogistStock from './LogistStock'
 import LogistShift from './LogistShift'
 import LogistHistory from './LogistHistory'
 import InstallApp from './InstallApp'
+import PushSetup from '@/components/PushSetup'
 import CopyIcon from '@/components/CopyIcon'
 import type { Session } from '@/lib/auth'
 
@@ -279,6 +280,8 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
       </header>
 
       {!admin && <InstallApp />}
+      {/* Пуш-уведомления: подписка самого логиста (как в старом кабинете). Админ, открывший кабинет «от имени», не подписывается. */}
+      {!admin && !viewAs && <PushSetup />}
       {tab === 'stock' && <LogistStock uid={uid} />}
       {tab === 'shift' && <LogistShift />}
       {tab === 'history' && <LogistHistory uid={uid} adminOrgId={adminOrgId} />}
