@@ -1,6 +1,6 @@
 'use client'
-// СМЕНА ЛОГИСТА (суточный отчёт) в новом кабинете — тот же шаблон строки, что был в старом:
-// от кого · товар · приход · кому · расход · № накладной. Строка приезжает САМА, когда логист
+// СМЕНА ЛОГИСТА (суточный отчёт) в новом кабинете. ПОРЯДОК КОЛОНОК (слово владельца 01.12.2026):
+// товар · шт (взял) · от кого · коммент · кому · шт (отдал); № накладной — в конце. Строка приезжает САМА, когда логист
 // отмечает позицию «Доставлено» (order.service.addDeliveryToShift), и ложится в смену ЗА ДЕНЬ
 // ДОСТАВКИ (правило рабочей даты). Руками можно дописать свои строки.
 // Движение отчёта: черновик → «Сдать смену» → бухгалтер видит «Новый» → «Принят».
@@ -21,7 +21,7 @@ export default function LogistShift() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
-  const [draft, setDraft] = useState<any>({ fromWho: '', name: '', qtyIn: '', toWho: '', qtyOut: '', invoiceNum: '' })
+  const [draft, setDraft] = useState<any>({ name: '', qtyIn: '', fromWho: '', commentIn: '', toWho: '', qtyOut: '', invoiceNum: '' })
 
   const say = (t: string) => { setMsg(t); setTimeout(() => setMsg(''), 4000) }
   const load = useCallback(async () => {
@@ -37,7 +37,7 @@ export default function LogistShift() {
     setBusy(true)
     await addRow({ ...draft, qtyIn: Number(String(draft.qtyIn).replace(',', '.')) || 0,
       qtyOut: Number(String(draft.qtyOut).replace(',', '.')) || 0 }, date)
-    setDraft({ fromWho: '', name: '', qtyIn: '', toWho: '', qtyOut: '', invoiceNum: '' })
+    setDraft({ name: '', qtyIn: '', fromWho: '', commentIn: '', toWho: '', qtyOut: '', invoiceNum: '' })
     await load(); setBusy(false); say('✓ Строка добавлена')
   }
   async function save(r: Row, patch: Partial<Row>) {
@@ -72,27 +72,30 @@ export default function LogistShift() {
       {loading ? <div className="empty">Загрузка…</div> : (
         <div className="tbl">
           <div className="hd">
-            <span className="c1">от кого</span><span className="c2">товар</span>
-            <span className="c3">взял</span><span className="c4">кому</span>
-            <span className="c5">отдал</span><span className="c6">накладная</span><span className="c7" />
+            <span className="c2">товар</span><span className="c3">шт</span>
+            <span className="c1">от кого</span><span className="cm">коммент</span>
+            <span className="c4">кому</span><span className="c5">шт</span>
+            <span className="c6">накладная</span><span className="c7" />
           </div>
           {rows.length === 0 && <div className="empty">Пока пусто. Строка появится сама, когда отметишь позицию «Доставлено».</div>}
           {rows.map(r => (
             <div className={'rw' + (r.posId ? ' auto' : '')} key={r.id}>
-              <input className="c1" defaultValue={r.fromWho} disabled={sent} onBlur={e => e.target.value !== r.fromWho && save(r, { fromWho: e.target.value })} />
               <input className="c2" defaultValue={r.name} disabled={sent} onBlur={e => e.target.value !== r.name && save(r, { name: e.target.value })} />
-              <input className="c3 num" defaultValue={r.qtyIn} disabled={sent} onBlur={e => save(r, { qtyIn: Number(e.target.value.replace(',', '.')) || 0 })} />
+              <input className="c3 num" defaultValue={String(Number(r.qtyIn) || 0)} disabled={sent} onBlur={e => save(r, { qtyIn: Number(e.target.value.replace(',', '.')) || 0 })} />
+              <input className="c1" defaultValue={r.fromWho} disabled={sent} onBlur={e => e.target.value !== r.fromWho && save(r, { fromWho: e.target.value })} />
+              <input className="cm" defaultValue={r.commentIn || ''} disabled={sent} onBlur={e => e.target.value !== (r.commentIn || '') && save(r, { commentIn: e.target.value })} />
               <input className="c4" defaultValue={r.toWho} disabled={sent} onBlur={e => e.target.value !== r.toWho && save(r, { toWho: e.target.value })} />
-              <input className="c5 num" defaultValue={r.qtyOut} disabled={sent} onBlur={e => save(r, { qtyOut: Number(e.target.value.replace(',', '.')) || 0 })} />
+              <input className="c5 num" defaultValue={String(Number(r.qtyOut) || 0)} disabled={sent} onBlur={e => save(r, { qtyOut: Number(e.target.value.replace(',', '.')) || 0 })} />
               <input className="c6" defaultValue={r.invoiceNum} disabled={sent} onBlur={e => e.target.value !== r.invoiceNum && save(r, { invoiceNum: e.target.value })} />
               <span className="c7">{!sent && <button className="x" onClick={() => del(r)} title="убрать строку">✕</button>}</span>
             </div>
           ))}
           {!sent && (
             <div className="rw new">
-              <input className="c1" placeholder="от кого" value={draft.fromWho} onChange={e => setDraft({ ...draft, fromWho: e.target.value })} />
               <input className="c2" placeholder="товар" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
               <input className="c3 num" placeholder="0" value={draft.qtyIn} onChange={e => setDraft({ ...draft, qtyIn: e.target.value.replace(/[^0-9.,]/g, '') })} />
+              <input className="c1" placeholder="от кого" value={draft.fromWho} onChange={e => setDraft({ ...draft, fromWho: e.target.value })} />
+              <input className="cm" placeholder="коммент" value={draft.commentIn} onChange={e => setDraft({ ...draft, commentIn: e.target.value })} />
               <input className="c4" placeholder="кому" value={draft.toWho} onChange={e => setDraft({ ...draft, toWho: e.target.value })} />
               <input className="c5 num" placeholder="0" value={draft.qtyOut} onChange={e => setDraft({ ...draft, qtyOut: e.target.value.replace(/[^0-9.,]/g, '') })} />
               <input className="c6" placeholder="№" value={draft.invoiceNum} onChange={e => setDraft({ ...draft, invoiceNum: e.target.value })} />
@@ -126,7 +129,7 @@ const CSS = `
 .lsh .hint{opacity:.9}
 .lsh .go{border:none;background:var(--ok);color:#fff;border-radius:7px;padding:7px 13px;font-size:12.5px;font-weight:800;cursor:pointer;font-family:inherit}
 .lsh .empty{color:#fff;opacity:.85;padding:12px 2px}
-.lsh .tbl{background:var(--surface);border-radius:12px;overflow:hidden;max-width:1000px}
+.lsh .tbl{background:var(--surface);border-radius:12px;overflow:hidden;max-width:1120px}
 .lsh .hd,.lsh .rw{display:flex;gap:6px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line2)}
 .lsh .hd{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--faint);font-weight:700;background:var(--surface2)}
 .lsh .rw.auto{background:var(--accent-soft)}
@@ -134,7 +137,7 @@ const CSS = `
 .lsh .rw input{border:1px solid transparent;background:transparent;border-radius:6px;padding:5px 7px;font-size:13px;font-family:inherit;color:var(--text);min-width:0}
 .lsh .rw input:focus{outline:none;border-color:var(--accent);background:var(--surface)}
 .lsh .rw input:disabled{color:var(--muted)}
-.lsh .c1{flex:1 1 130px} .lsh .c2{flex:2 1 220px} .lsh .c4{flex:1 1 130px} .lsh .c6{flex:0 1 110px}
+.lsh .c1{flex:1 1 130px} .lsh .c2{flex:2 1 220px} .lsh .c4{flex:1 1 130px} .lsh .c6{flex:0 1 110px} .lsh .cm{flex:1 1 120px}
 .lsh .c3,.lsh .c5{flex:0 0 68px;text-align:right}
 .lsh .c7{flex:0 0 28px;text-align:center}
 .lsh .num{font-variant-numeric:tabular-nums;font-weight:700}
