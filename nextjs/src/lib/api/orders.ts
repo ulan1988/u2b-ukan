@@ -25,6 +25,11 @@ export async function splitCard(cardId: string, posIds: string[]) {
   return { ok: r.ok, error: r.error as string | undefined, id: r.data?.id as string | undefined }
 }
 // ⏸ Отложено (доска логиста): отмеченные позиции → карточка-продолжение, остаются в колонке.
+// Кусок карточки едет сам: keepIds остаются, всё остальное незакрытое уходит в карточку-продолжение.
+export async function splitRest(cardId: string, keepIds: string[]) {
+  const r = await post(`/api/orders/${encodeURIComponent(cardId)}/defer`, { keepIds })
+  return { ok: r.ok, error: r.error as string | undefined, id: r.data?.id as string | undefined, moved: Number(r.data?.moved || 0) }
+}
 export async function deferPositions(cardId: string, posIds: string[]) {
   const r = await post(`/api/orders/${encodeURIComponent(cardId)}/defer`, { posIds })
   return { ok: r.ok, error: r.error as string | undefined, id: r.data?.id as string | undefined }

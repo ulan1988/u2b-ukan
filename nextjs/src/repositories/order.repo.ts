@@ -136,7 +136,11 @@ export function insertDeferCard(
     // Заявки автозакупа едут ВМЕСТЕ с позицией (правило 01.12.2026): иначе продолжение теряло заказчика
     // («от Улан» вместо «Магазин Кристалл») и приход по нему не отпускал заявку логисту.
     ...(linkNames.length ? [db.update(procurementLinks).set({ purchaseCardId: order.id as string })
-      .where(and(eq(procurementLinks.purchaseCardId, fromCardId), inArray(sql`lower(trim(${procurementLinks.product}))`, linkNames)))] : []),
+      .where(and(eq(procurementLinks.purchaseCardId, fromCardId), inArray(sql`lower(trim(${procurementLinks.product}))`, linkNames))),
+      // то же со стороны ЗАЯВКИ (правило 02.12.2026): позиция заявки, которая ещё ждёт закупа, уезжает в продолжение —
+      // её связь с закупом едет с ней, иначе продолжение считалось бы «уже купленным» и встало логисту раньше товара.
+      db.update(procurementLinks).set({ saleCardId: order.id as string })
+        .where(and(eq(procurementLinks.saleCardId, fromCardId), inArray(sql`lower(trim(${procurementLinks.product}))`, linkNames)))] : []),
   ] as any)
 }
 

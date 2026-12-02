@@ -8,7 +8,7 @@
 // по своим колонкам («Закуплено» / «Продано · Доставлено»); колонка Нипы свёрнута.
 import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { logistBoardData, logistBoardAll, logistAccounting, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, deferPositions } from '@/lib/api/orders'
+import { logistBoardData, logistBoardAll, logistAccounting, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, splitRest } from '@/lib/api/orders'
 import { fetchRefs } from '@/lib/api/refs'
 import { matchWords } from '@/lib/search'
 import { useLiveData } from '@/lib/live'
@@ -198,13 +198,18 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     const q = miss.length
       ? 'По ' + miss.length + ' поз. факт меньше заказанного — кол-во в карточке станет фактическим, остаток просто уйдёт. Проводим «' + what + '»?'
       : 'Провести «' + what + '» по ' + live.length + ' поз.?'
-    const q2 = held.length ? q + '\n\n⏸ Отложено ' + held.length + ' поз. (' + held.map(i => alias(i.n).short).join(', ') + ') — уйдут в карточку-продолжение ' + c.code + '-2 и останутся в этой колонке, накладная на них — когда довезёте.' : q
+    const q1 = held.length ? q + '\n\n⏸ Отложено ' + held.length + ' поз. (' + held.map(i => alias(i.n).short).join(', ') + ') — уйдут в карточку-продолжение ' + c.code + '-2 и останутся в этой колонке, накладная на них — когда довезёте.' : q
+    // КУСОК ЕДЕТ САМ (правило владельца 02.12.2026): остальные куски этой же карточки не ждём — они уходят в продолжение
+    const others = cards.filter(x => x.code === c.code && x.id !== c.id && !x.bought).reduce((s, x) => s + x.items.filter(i => i.p && !i.done).length, 0)
+    const q2 = others ? q1 + '\n\nНакладная выпишется сразу на этот кусок. Остальные ' + others + ' поз. этой карточки (у других поставщиков или ещё не пришли) останутся в работе отдельной карточкой ' + c.code + '-2.' : q1
     if (!confirm(q2)) return
     act(what, async () => {
       // Сначала отложенное — в карточку-продолжение, иначе накладная не выпишется (она ждёт всю карточку).
-      if (held.length) { const d = await deferPositions(c.code, held.map(i => i.p as string)); if (!d.ok) throw new Error(d.error || 'не удалось отложить')
-        // в карточке-продолжении эти позиции уже не отложены — их повезут следующим рейсом
-        const h = { ...hold }; for (const i of held) delete h[i.p as string]; saveHold(h) }
+      // Всё остальное незакрытое в карточке (отложенное, куски других поставщиков, позиции заявки, которые ещё ждут закупа)
+      // уходит в продолжение одним движением — сервер сам знает, что осталось.
+      const d = await splitRest(c.code, live.map(i => i.p as string)); if (!d.ok) throw new Error(d.error || 'не удалось выделить кусок')
+      // в карточке-продолжении отложенные позиции уже не отложены — их повезут следующим рейсом
+      if (held.length) { const h = { ...hold }; for (const i of held) delete h[i.p as string]; saveHold(h) }
       for (const i of live) {
         if (fact(i) !== i.q) await updatePosition(c.code, i.p as string, { qty: fact(i) })
         await setPosStatus(c.code, 'Доставлено', i.p as string)
@@ -226,6 +231,20 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
       : { label: '↩ вернуть назад', ask: 'Вернуть ' + c.code + ' назад в «Готов к отправке»?\n\nРасходная будет сторнирована: товар вернётся на склад, долг заказчика «' + c.client + '» снимется (у филиала уйдёт и его приходная).' }
     if (c.col === 'ready' && c.k === 'sell') return { label: '↩ назад', ask: 'Вернуть ' + c.code + ' назад к поставщику?\n\nПриходная по её закупу будет сторнирована: товар уйдёт со склада, долг поставщику снимется, карточка продажи исчезнет, закуп снова встанет в колонку поставщика.' }
     return null
+  }
+  // Купленный кусок, застрявший без приходной (отмечен «Закуплено» по старому порядку): провести его сейчас.
+  async function postBought(c: Card) {
+    if (ro || busy) return
+    const rest = cards.filter(x => x.code === c.code && !x.bought).reduce((s, x) => s + x.items.filter(i => i.p && !i.done).length, 0)
+    if (!confirm('Оприходовать купленное по ' + c.code + '?\n\nПриходная выпишется на ВСЕ купленные позиции этой карточки (у каждого поставщика своя), товар встанет на склад, заявка заказчика по ним уйдёт в «Готов к отправке» — можно продавать.' + (rest ? '\n\nЕщё не купленные ' + rest + ' поз. останутся в работе отдельной карточкой ' + c.code + '-2.' : ''))) return
+    setBusy(true); busyRef.current = true
+    try {
+      const r = await orderAction(c.code, 'postBought')
+      await reload()
+      say(r.ok ? '✓ оприходовано — заявку можно продавать' : '⚠ ' + (r.error || 'не удалось оприходовать'))
+    } catch (e: any) { say('⚠ не удалось оприходовать'); console.error('postBought', e) }
+    finally { setBusy(false); busyRef.current = false }
+    setOpen(''); setEd('')
   }
   async function goBack(c: Card) {
     const b = backStep(c); if (!b || busy) return
@@ -428,6 +447,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                             <span className="t">Позиций <b>{c.items.length}</b>{holdN(c) > 0 && <> · <b style={{ color: 'var(--hold)' }}>отложено {holdN(c)}</b></>}{doneN(c) > 0 && <> · проведено {doneN(c)}</>}
                               {miss.length > 0 && <> · <b style={{ color: 'var(--bad)' }}>недовоз {miss.length}</b></>}</span>
                             {isEd && !adding && <button className="act" onClick={() => setAdding(true)}>＋ позиция</button>}
+                            {c.bought && !ro && <button className="act main" disabled={busy} onClick={() => postBought(c)}>✓ Оприходовать</button>}
                             {!c.info && nx && !ro && <button className="act main" onClick={() => provesti(c)}>{nx.label}{holdN(c) > 0 ? ' · ' + (c.items.filter(i => i.p && !i.done).length - holdN(c)) + ' поз.' : ''}</button>}
                           </div>
 

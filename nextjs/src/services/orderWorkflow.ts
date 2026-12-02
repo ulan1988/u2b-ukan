@@ -214,6 +214,11 @@ export async function dispatchAction(id: string, action: string, actor: Session 
   }
   // Правка после доставки: открыть карточку (сторно цепочки) / подтвердить правку (переподнять цепочку).
   if (action === 'reopenEdit') { const { reopenForEdit } = await import('./order.service'); return await reopenForEdit(id, actor) }
+  // Купленный кусок закупа, застрявший без приходной: провести купленное сейчас, остальное — в продолжение.
+  if (action === 'postBought') {
+    if (!actor || !['admin', 'super_admin', 'logist'].includes(actor.role)) return { ok: false as const, error: 'Недостаточно прав' }
+    const { postBoughtPiece } = await import('./order.service'); return await postBoughtPiece(id, actor)
+  }
   // ↩ Шаг назад на доске логиста: отыграть ошибочно нажатое «Закуплено» / «Продано / Доставлено».
   if (action === 'stepBack') {
     if (!actor || !['admin', 'super_admin', 'logist'].includes(actor.role)) return { ok: false as const, error: 'Недостаточно прав' }

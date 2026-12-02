@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { deferPositions } from '@/services/order.service'
+import { deferPositions, splitRest } from '@/services/order.service'
 import { sessionFromRequest } from '@/lib/auth'
 import { pushSignal } from '@/lib/pusherServer'
 
@@ -13,7 +13,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!['admin', 'super_admin', 'logist'].includes(s.role)) return NextResponse.json({ error: 'Нет прав' }, { status: 403 })
   const b = await req.json().catch(() => null)
   const posIds = Array.isArray(b?.posIds) ? b.posIds.filter((x: any) => typeof x === 'string') : []
-  const res: any = await deferPositions(decodeURIComponent(params.id), posIds, s)
+  // { keepIds } — кусок карточки едет сам: всё остальное незакрытое уходит в продолжение (splitRest)
+  const keepIds = Array.isArray(b?.keepIds) ? b.keepIds.filter((x: any) => typeof x === 'string') : []
+  const res: any = keepIds.length ? await splitRest(decodeURIComponent(params.id), keepIds, s) : await deferPositions(decodeURIComponent(params.id), posIds, s)
   if (res?.ok === false) return NextResponse.json(res, { status: 400 })
   await pushSignal()
   return NextResponse.json(res)

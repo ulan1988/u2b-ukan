@@ -894,7 +894,7 @@ export async function splitCard(cardId: string, posIds: string[], actor?: Sessio
 // головному» — всё как у исходной, только без накладной, оплат и скидки. Исходная карточка с доставленным
 // проводится сразу (своя накладная), продолжение — своей накладной, когда довезут. Уже проведённую
 // карточку не трогаем. Связи автозакупа (procurement_links) остаются у исходной.
-export async function deferPositions(cardId: string, posIds: string[], actor?: Session | null) {
+export async function deferPositions(cardId: string, posIds: string[], actor?: Session | null, why?: string) {
   const [order]: any[] = await repo.getOrder(cardId)
   if (!order) return { ok: false as const, error: 'Карточка не найдена' }
   if (order.isCancelled) return { ok: false as const, error: 'Карточка отменена' }
@@ -904,8 +904,11 @@ export async function deferPositions(cardId: string, posIds: string[], actor?: S
   const move = open.filter(p => (posIds || []).includes(p.id))
   if (!move.length) return { ok: false as const, error: 'Не отмечено, что отложить' }
   if (move.length >= positions.length) return { ok: false as const, error: 'Отложены все позиции — проводить нечего' }
-  let newId = cardId + '-2'
-  for (let n = 3; n < 100; n++) { const [ex] = await repo.getOrder(newId); if (!ex) break; newId = cardId + '-' + n }
+  // Номер продолжения считаем от КОРНЯ: дробится уже продолжение (ЗП-0075-301126-2) — следующее будет …-3, а не …-2-2.
+  const root = String(order.rootCardId || '')
+  const base = root && cardId.startsWith(root + '-') && /^\d+$/.test(cardId.slice(root.length + 1)) ? root : cardId
+  let newId = base + '-2'
+  for (let n = 3; n < 100; n++) { const [ex] = await repo.getOrder(newId); if (!ex) break; newId = base + '-' + n }
   const { id: _i, createdAt: _c, updatedAt: _u, ...rest } = order
   const newOrder: any = {
     ...rest, id: newId, linkedDocId: null, delivered: null, posted1c: false, invoice: false, fact: false, toacc: false,
@@ -922,8 +925,8 @@ export async function deferPositions(cardId: string, posIds: string[], actor?: S
   const stay = new Set(positions.filter(p => !moveIds.has(p.id)).map(nm))
   const linkNames = Array.from(new Set(move.map(nm).filter(n => n && !stay.has(n))))
   await repo.insertDeferCard(newOrder, cardId, move.map(p => p.id),
-    { cardId: newId, action: 'defer', detail: '⏸ Отложено из ' + cardId + ': ' + names, userName: who },
-    { cardId, action: 'defer', detail: '⏸ Отложено в ' + newId + ' (' + move.length + ' поз.): ' + names, userName: who },
+    { cardId: newId, action: 'defer', detail: (why || '⏸ Отложено') + ' из ' + cardId + ': ' + names, userName: who },
+    { cardId, action: 'defer', detail: (why || '⏸ Отложено') + ' в ' + newId + ' (' + move.length + ' поз.): ' + names, userName: who },
     linkNames)
   return { ok: true as const, id: newId, moved: move.length }
 }
@@ -1219,6 +1222,40 @@ export async function deleteOrder(cardId: string, actor?: Session | null) {
 // Отказываем, если по накладной уже есть оплата (деньги молча не трогаем) или продажа выросла из общего
 // закупа админа (автозакуп на несколько заявок — его возвращает админ). Строки дневного отчёта логиста,
 // которые встали сами на «Доставлено», убираем, пока смена не сдана.
+// КУСОК КАРТОЧКИ ЕДЕТ И ПРОВОДИТСЯ САМ (правило владельца 02.12.2026: «карточка должна дробиться, двигаться и продаваться —
+// если будем ждать, конвейер сорвётся»). Накладная выписывается, когда доставлена ВСЯ карточка, поэтому перед проводкой
+// куска всё остальное незакрытое в ней уезжает в карточку-продолжение тем же атомарным механизмом, что и «⏸ отложено»
+// (deferPositions): остаток живёт дальше под номером …-2, а кусок сразу получает свою накладную. keepIds — позиции куска.
+// Позиции производства филиала (leg=1) не трогаем: их логист не возит, проводке они и раньше не мешали.
+export async function splitRest(cardId: string, keepIds: string[], actor?: Session | null) {
+  const [order]: any[] = await repo.getOrder(cardId)
+  if (!order) return { ok: false as const, error: 'Карточка не найдена' }
+  if (order.isCancelled) return { ok: false as const, error: 'Карточка отменена' }
+  const keep = new Set((keepIds || []).map(String))
+  const positions: any[] = await repo.positionsByCard(cardId)
+  if (!positions.some(p => keep.has(String(p.id)))) return { ok: false as const, error: 'Позиции не из этой карточки' }
+  const rest = positions.filter(p => p.status !== 'Доставлено' && !keep.has(String(p.id)) && Number(p.leg) !== 1)
+  if (!rest.length) return { ok: true as const, id: '', moved: 0 }
+  return deferPositions(cardId, rest.map(p => String(p.id)), actor, '➗ Остальное идёт своим ходом:')
+}
+
+// КУПЛЕННЫЙ КУСОК, ЗАСТРЯВШИЙ БЕЗ ПРИХОДНОЙ: позиции отмечены «Закуплено» по старому порядку (приходная ждала весь закуп).
+// Проводим купленное сейчас: некупленное уходит в продолжение, по остальному выписывается приходная.
+export async function postBoughtPiece(cardId: string, actor?: Session | null) {
+  const [order]: any[] = await repo.getOrder(cardId)
+  if (!order) return { ok: false as const, error: 'Карточка не найдена' }
+  if (order.isCancelled) return { ok: false as const, error: 'Карточка отменена' }
+  if (order.linkedDocId || order.posted1c) return { ok: false as const, error: 'Карточка уже проведена' }
+  const done = ((await repo.positionsByCard(cardId)) as any[]).filter(p => p.status === 'Доставлено')
+  if (!done.length) return { ok: false as const, error: 'В карточке нет купленных позиций' }
+  const sp = await splitRest(cardId, done.map(p => String(p.id)), actor)
+  if (!sp.ok) return sp
+  const { postOrderInvoice } = await import('./invoice.service')
+  const r: any = await postOrderInvoice(cardId, actor)
+  if (!r?.ok) return { ok: false as const, error: r?.error || 'Не удалось провести накладную' }
+  return { ok: true as const, id: sp.id, moved: sp.moved }
+}
+
 // ↩ НАЗАД ДЛЯ КУПЛЕННОГО КУСКА ЗАКУПА (правило владельца 02.12.2026). Закуп режется на куски по поставщикам; «Закуплено»
 // нажали на одном куске по ошибке — возвращаем К ПОСТАВЩИКУ только его позиции, остальные куски не трогаем. Работает,
 // пока закуп не проведён: накладных по нему ещё нет, сторнировать нечего — позиции просто снова «не куплено».
@@ -1489,6 +1526,9 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     // ПОСТАВЩИК ГЛАВНЕЕ ЭКРАНА: пока не куплено — стоит у поставщика; куплено — «Готов к отправке».
     const by = new Map<string, any[]>()
     for (const p of open) { const k = supName(p.supplierId); if (!by.has(k)) by.set(k, []); by.get(k)!.push(p) }
+    // Заявка в «Готов к отправке» — ОДНОЙ карточкой (правило 02.12.2026): её товар бывает от разных поставщиков, и раньше
+    // каждая группа вставала своей карточкой с одним и тем же ключом — они открывались и проводились вместе.
+    const readySale: any[] = []
     for (const [sup, poss] of Array.from(by.entries())) {
       if (sup) {
         const waiting = poss.filter((p: any) => p.waitReason), bought = poss.filter((p: any) => !p.waitReason)
@@ -1496,11 +1536,13 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
           const id = slug(sup); cols.set(id, { id, name: 'Заказ ' + sup })
           put(id, o, o.kind === 'purchase' ? poss : waiting)
         }
-        if (bought.length && o.kind !== 'purchase') put('ready', o, bought)
+        if (bought.length && o.kind !== 'purchase') readySale.push(...bought)
         continue
       }
+      if (o.kind !== 'purchase' && o.screen === 'outgoing') { readySale.push(...poss); continue }
       put(o.screen === 'outgoing' ? 'ready' : 'ask', o, poss, { wait: o.screen === 'outgoing' ? undefined : true })
     }
+    if (readySale.length) put('ready', o, readySale)
   }
   const order = [
     { id: 'ask', name: 'На выяснение · без поставщика' },
