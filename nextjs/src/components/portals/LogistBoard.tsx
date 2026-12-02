@@ -25,7 +25,7 @@ import type { Session } from '@/lib/auth'
 // запоминается на устройстве): живое обновление доски перезаписывает карточки и стёрло бы её.
 type Item = { p?: string; n: string; q: number; u?: string; r?: string; done?: boolean; got?: number | null; wait?: string }
 type Card = { id: string; col: string; code: string; client: string; who: string; time: string; pay?: string
-  k?: 'buy' | 'sell'; info?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
+  k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
 type Col = { id: string; name: string; fold?: boolean; stage?: boolean }
 
 const fact = (i: Item) => (i.got == null ? i.q : i.got)
@@ -153,7 +153,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const posLine = (it: Item) => it.n + ' — ' + fact(it) + ' ' + (it.u || 'шт')
   const cardText = (c: Card) => [
     c.code + ' · ' + c.time,
-    (c.info ? '' : 'от ') + c.client,
+    (c.info && !c.bought ? '' : 'от ') + c.client,
     ...c.items.map((it, i) => (i + 1) + '. ' + posLine(it)),
     'Всего позиций: ' + c.items.length,
   ].filter(Boolean).join('\n')
@@ -292,7 +292,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
         <span className="kpi">В работе <b>{shown.filter(c => !c.info).length}</b></span>
         <span className="kpi">Позиций <b>{shown.filter(c => !c.info).reduce((s, c) => s + c.items.length, 0)}</b></span>
         <span className="kpi">Недовоз <b>{shown.reduce((s, c) => s + lackN(c), 0)} поз.</b></span>
-        <span className="kpi">Готов к отправке <b>{shown.filter(c => c.col === 'ready').length}</b></span>
+        <span className="kpi">Готов к отправке <b>{shown.filter(c => c.col === 'ready' && !c.info).length}</b></span>
         <span className="hint">{msg || (ro ? 'режим просмотра: карточки открываются, проводить — «🚚 Режим логиста»' : 'кнопки работают: кол-во, позиции и проводка уходят в базу')}</span>
       </div>}
 
@@ -334,7 +334,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                               onClick={e => { e.stopPropagation(); setEd(isEd ? '' : c.id); setAdding(false); setQ('') }}>{isEd ? '✓ готово' : '✎ изменить'}</button>
                           )}
                         </div>
-                        <div className="c2">{!c.info && <span className="pre">от </span>}{c.client}</div>
+                        <div className="c2">{(!c.info || c.bought) && <span className="pre">от </span>}{c.client}</div>
                         <div className="c3">
                           <span>{c.items.length} поз.</span>
                           {c.badge && <span className={'tag ' + (c.badge === 'Выполнено' ? 'ok' : 'wait')}>{c.badge}</span>}

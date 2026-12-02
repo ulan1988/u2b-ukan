@@ -1449,7 +1449,21 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     // Раньше закуп со склада «Центр-Склад» (проводится сразу, без приходной) стоял тут «доставлено» с именем
     // заказчика, хотя продажа ещё не выписана (ЗП-0062-261126 → Магазин Кристалл).
     const underSale = o.kind === 'purchase' && ((byPurchase as Map<string, string[]>).get(o.id) || []).length > 0
-    if (doneToday.length && !(o.kind === 'purchase' && hasChild.has(o.id)) && !underSale) put('deliv', o, doneToday, { badge: 'доставлено' })
+    const inDeliv = doneToday.length > 0 && !(o.kind === 'purchase' && hasChild.has(o.id)) && !underSale
+    if (inDeliv) put('deliv', o, doneToday, { badge: 'доставлено' })
+    // КУПЛЕННОЕ С ДОСКИ НЕ ПРОПАДАЕТ (правило владельца 02.12.2026: «карточка, если не перетащил, не должна уходить»).
+    // Закуп режется на куски по поставщикам, приходная выписывается, только когда куплен ВЕСЬ закуп. Кусок, по которому
+    // нажали «Закуплено», раньше исчезал совсем: из колонки поставщика он ушёл, а в «Продано / Доставлено» закуп под
+    // заявку не показывается (ЗП-0075-301126: 25 позиций из 31 куплены — и на доске их нет нигде). Теперь, пока закуп
+    // не проведён, купленные позиции стоят в «Готов к отправке (закуп)» плашкой «закуплено» — только для чтения.
+    if (o.kind === 'purchase' && !o.linkedDocId && !o.posted1c && !hasChild.has(o.id)) {
+      const shown = new Set(inDeliv ? doneToday.map((p: any) => p.id) : [])
+      const bought = o.positions.filter((p: any) => p.status === 'Доставлено' && Number(p.qty) > 0 && !shown.has(p.id))
+      // каждый кусок едет сам — по карточке на поставщика, как он и стоял в своей колонке
+      const bySup = new Map<string, any[]>()
+      for (const p of bought) { const k = supName(p.supplierId); if (!bySup.has(k)) bySup.set(k, []); bySup.get(k)!.push(p) }
+      for (const [sup, poss] of Array.from(bySup.entries())) put('ready', o, poss, { id: slug(o.id + 'bought' + sup), badge: 'закуплено' + (sup ? ' · ' + sup : ''), info: true, bought: true })
+    }
     if (!open.length) continue
     // ПОСТАВЩИК ГЛАВНЕЕ ЭКРАНА: пока не куплено — стоит у поставщика; куплено — «Готов к отправке».
     const by = new Map<string, any[]>()
