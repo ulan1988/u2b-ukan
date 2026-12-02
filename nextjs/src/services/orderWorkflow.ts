@@ -217,7 +217,10 @@ export async function dispatchAction(id: string, action: string, actor: Session 
   // ↩ Шаг назад на доске логиста: отыграть ошибочно нажатое «Закуплено» / «Продано / Доставлено».
   if (action === 'stepBack') {
     if (!actor || !['admin', 'super_admin', 'logist'].includes(actor.role)) return { ok: false as const, error: 'Недостаточно прав' }
-    const { stepBack } = await import('./order.service'); return await stepBack(id, actor)
+    const { stepBack, unbuyPositions } = await import('./order.service')
+    // назад для одного купленного куска закупа — только его позиции (payload.posIds)
+    if (Array.isArray(payload?.posIds) && payload.posIds.length) return await unbuyPositions(id, payload.posIds.map(String), actor)
+    return await stepBack(id, actor)
   }
   // Удаление карточки — не переход статуса, а снятие записи целиком (ошибочно заведённая).
   if (action === 'deleteCard') { const { deleteOrder } = await import('./order.service'); return await deleteOrder(id, actor) }

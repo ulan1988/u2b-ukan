@@ -1219,6 +1219,27 @@ export async function deleteOrder(cardId: string, actor?: Session | null) {
 // Отказываем, если по накладной уже есть оплата (деньги молча не трогаем) или продажа выросла из общего
 // закупа админа (автозакуп на несколько заявок — его возвращает админ). Строки дневного отчёта логиста,
 // которые встали сами на «Доставлено», убираем, пока смена не сдана.
+// ↩ НАЗАД ДЛЯ КУПЛЕННОГО КУСКА ЗАКУПА (правило владельца 02.12.2026). Закуп режется на куски по поставщикам; «Закуплено»
+// нажали на одном куске по ошибке — возвращаем К ПОСТАВЩИКУ только его позиции, остальные куски не трогаем. Работает,
+// пока закуп не проведён: накладных по нему ещё нет, сторнировать нечего — позиции просто снова «не куплено».
+export async function unbuyPositions(cardId: string, posIds: string[], actor?: Session | null): Promise<{ ok: true; step: string; numbers: string[] } | { ok: false; error: string }> {
+  const [o] = await repo.getOrder(cardId)
+  if (!o) return { ok: false as const, error: 'Заявка не найдена' }
+  if (o.status === 'Отменён') return { ok: false as const, error: 'Карточка отменена' }
+  if (o.kind !== 'purchase') return { ok: false as const, error: 'Назад по частям возвращается только закуп' }
+  const docRepo = await import('../repositories/document.repo')
+  const own = await docRepo.postedBySourceOrder(cardId)
+  if (o.linkedDocId || own.length || (o as any).posted1c) return { ok: false as const, error: 'Закуп уже проведён — возвращайте его целиком кнопкой «вернуть назад»' }
+  const want = new Set((posIds || []).map(String))
+  const back = ((await repo.positionsByCard(cardId)) as any[]).filter(p => want.has(String(p.id)) && p.status === 'Доставлено')
+  if (!back.length) return { ok: false as const, error: 'Возвращать нечего: эти позиции не отмечены купленными' }
+  for (const p of back) await repo.updatePosition(String(p.id), { status: 'В работе' } as any)
+  try { await reportRepo.deleteDraftRowsByPos(back.map(p => String(p.id))) } catch { /* отчёта могло не быть */ }
+  const names = back.map(p => p.name1c || p.oral || '—')
+  await repo.insertHistory({ cardId, action: 'stepBack', detail: `↩ Назад к поставщику: ${back.length} поз. снова «не куплено» (${names.slice(0, 4).join('; ')}${names.length > 4 ? ` … +${names.length - 4}` : ''})`, userName: actor?.name || 'Система' })
+  return { ok: true as const, step: 'toSupplier', numbers: [] }
+}
+
 export async function stepBack(cardId: string, actor?: Session | null): Promise<{ ok: true; step: string; numbers: string[] } | { ok: false; error: string }> {
   const [o] = await repo.getOrder(cardId)
   if (!o) return { ok: false as const, error: 'Заявка не найдена' }

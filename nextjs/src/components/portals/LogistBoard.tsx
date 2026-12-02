@@ -206,7 +206,10 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   // возвращаем карточку на предыдущий этап. Что именно сторнируется, решает сервер (order.service.stepBack);
   // здесь только честно называем последствия до нажатия.
   const backStep = (c: Card): { label: string; ask: string } | null => {
-    if (c.info || ro) return null
+    if (ro) return null
+    // купленный кусок закупа, который ещё не проведён: назад едет только он, накладных по нему нет
+    if (c.bought) return { label: '↩ назад', ask: 'Вернуть этот кусок ' + c.code + ' назад к поставщику?\n\n' + c.items.length + ' поз. снова станут «не куплено» и встанут в колонку поставщика. Остальные куски закупа не меняются. Накладных по закупу ещё нет — сторнировать нечего.' }
+    if (c.info) return null
     if (c.col === 'deliv') return c.k === 'buy'
       ? { label: '↩ вернуть назад', ask: 'Вернуть закуп ' + c.code + ' назад к поставщику?\n\nПриходная будет сторнирована: товар уйдёт со склада, долг поставщику снимется. Карточка снова встанет в колонку поставщика.' }
       : { label: '↩ вернуть назад', ask: 'Вернуть ' + c.code + ' назад в «Готов к отправке»?\n\nРасходная будет сторнирована: товар вернётся на склад, долг заказчика «' + c.client + '» снимется (у филиала уйдёт и его приходная).' }
@@ -218,7 +221,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     if (!confirm(b.ask)) return
     setBusy(true); busyRef.current = true
     try {
-      const r = await orderAction(c.code, 'stepBack')
+      const r = await orderAction(c.code, 'stepBack', c.bought ? { posIds: c.items.map(i => i.p).filter(Boolean) } : {})
       await reload()
       say(r.ok ? '✓ возвращено назад' : '⚠ ' + (r.error || 'не удалось вернуть'))
     } catch (e: any) { say('⚠ не удалось вернуть'); console.error('stepBack', e) }
