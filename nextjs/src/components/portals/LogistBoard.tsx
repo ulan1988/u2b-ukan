@@ -17,6 +17,7 @@ import LogistShift from './LogistShift'
 import LogistHistory from './LogistHistory'
 import InstallApp from './InstallApp'
 import PushSetup from '@/components/PushSetup'
+import ChatWidget from '@/components/ChatWidget'
 import CopyIcon from '@/components/CopyIcon'
 import type { Session } from '@/lib/auth'
 
@@ -263,6 +264,8 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
             </div>
           )}
         </div>
+        {/* чат по карточкам — маленькая тихая кнопка рядом с меню (правило 02.12.2026) */}
+        <ChatWidget placement="inline" size={30} quiet myId={user.id} orgId={user.orgId} />
         </>}
         <span className="sp" />
         {admin && tab === 'board' && <>

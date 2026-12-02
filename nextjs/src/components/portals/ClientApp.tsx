@@ -231,7 +231,10 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
       <div style={{ maxWidth: 880, margin: '0 auto', padding: '20px 72px 20px 20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>{NAV.find(n => n.key === tab)?.icon} {tab === 'orders' ? 'Мои заявки' : tab === 'new' ? 'Новая заявка' : NAV.find(n => n.key === tab)?.label}</h2>
-          <button onClick={load} style={{ marginLeft: 'auto', padding: '8px 14px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontSize: 14, fontFamily: 'inherit' }}>⟳</button>
+          <span style={{ marginLeft: 'auto' }} />
+          {/* встроено в кассу магазина: своей шапки нет, поэтому кнопка чата стоит здесь, рядом с «обновить» */}
+          {embedded && <ChatWidget placement="inline" size={36} myId={user.id} orgId={user.orgId} />}
+          <button onClick={load} style={{ padding: '8px 14px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontSize: 14, fontFamily: 'inherit' }}>⟳</button>
         </div>
 
         {tab === 'orders' && (

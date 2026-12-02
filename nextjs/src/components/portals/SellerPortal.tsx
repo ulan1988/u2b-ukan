@@ -23,6 +23,7 @@ import { extractRal, ralOrdered } from '@/lib/ral'
 import { otherIncomeDay, otherIncome, branchOrders, sellCheck, editCheck, returnSale, exchangeCheck, payDebt, goodsDebts as fetchGoodsDebts, goodsDebtDay, addGoodsDebtBatch, settleGoodsDebt, deleteGoodsDebt, cancelStoreSale, encashment, moveMoney } from '@/lib/api/orders'
 import { freeReturn, freeReturnsDay, cancelFreeReturn } from '@/lib/api/orders'
 import ClientApp from '@/components/portals/ClientApp'
+import { useChatNew } from '@/components/ChatWidget'
 import { fetchRefs } from '@/lib/api/refs'
 import { logout } from '@/lib/api/auth'
 import { useLiveData } from '@/lib/live'
@@ -122,6 +123,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   // РАБОЧАЯ ДАТА КАССЫ: чек/возврат/прочий доход лягут на этот день (можно задним числом —
   // «забыли пробить»). Дефолт — сегодня; журнал чеков следует за ней.
   const [workDate, setWorkDate] = useState(localDay())
+  const chatNew = useChatNew(user.id, user.orgId)   // новые сообщения чата по заказам — метка на вкладке «Заказ»
   const [checksDay, setChecksDay] = useState(localDay())
   const [oiDay, setOiDay] = useState<{ rows: any[]; total: number }>({ rows: [], total: 0 })   // прочий доход за день
   const [viewChk, setViewChk] = useState<any>(null)      // чек, раскрытый шторкой (состав)
@@ -1826,7 +1828,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
           const active = tab === key
           return (
             <button key={key} onClick={() => setTab(key)} style={{ flex: 1, border: 'none', background: 'none', padding: '7px 2px 9px', cursor: 'pointer', fontFamily: 'inherit', color: active ? PRIMARY : '#8a8377' }}>
-              <div style={{ fontSize: 18 }}>{icon}</div>
+              <div style={{ fontSize: 18, position: 'relative', display: 'inline-block' }}>{icon}{key === 'order' && chatNew > 0 && <span title="новые сообщения в чате по заказам" style={{ position: 'absolute', top: -4, right: -14, minWidth: 16, height: 16, padding: '0 4px', borderRadius: 8, background: '#b03020', color: '#fff', fontSize: 10.5, fontWeight: 800, lineHeight: '16px', textAlign: 'center' }}>💬{chatNew}</span>}</div>
               <div style={{ fontSize: 10.5, fontWeight: active ? 800 : 600 }}>{label}</div>
             </button>
           )
