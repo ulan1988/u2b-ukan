@@ -1512,3 +1512,51 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   ]
   return { cols: order, cards: out }
 }
+
+// КОЛОНКА «К УЧЁТУ» НА ДОСКЕ ЛОГИСТА (правило владельца 02.12.2026). Последняя колонка, после «Продано / Доставлено»:
+// всё, что ПРОВЕДЕНО за выбранный день. «Продано / Доставлено» — рабочая, за сегодня; «К учёту» зависит от даты —
+// сменили день, и видно, что было доставлено тогда. Входит и то, что Нипа листогиб отправил заказчику через
+// Адал Строй («выполнено филиалом»); свои продажи филиала не показываем. Только чтение, в плашке — номер накладной.
+export async function logistAccounting(orgId: string, userId: string, day: string, all = false) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? day : today()
+  const { own, nipa } = await repo.accountingCardsOfDay(orgId, d, userId, all)
+  const rows = [...own.map((r: any) => ({ ...r, nipa: false })), ...nipa.map((r: any) => ({ ...r, nipa: true }))]
+  if (!rows.length) return { day: d, cards: [] as any[] }
+  const byCard = new Map<string, any>()
+  for (const r of rows) {
+    const c = byCard.get(r.id) || { id: String(r.id), kind: r.kind, contactId: r.contact_id, fromName: r.from_name, nipa: r.nipa, docs: [] as any[], at: r.dcr }
+    c.docs.push({ number: String(r.number || ''), type: r.type })
+    byCard.set(r.id, c)
+  }
+  const cards = Array.from(byCard.values())
+  const ids = cards.map(c => c.id)
+  const procRepo = await import('../repositories/procurement.repo')
+  const [poss, creators, byPurchase] = await Promise.all([
+    repo.positionsByCards(ids), repo.cardCreators(ids),
+    procRepo.clientsByPurchase(cards.filter(c => c.kind === 'purchase').map(c => c.id)),
+  ])
+  const posOf = new Map<string, any[]>()
+  for (const p of poss as any[]) { if (!posOf.has(p.cardId)) posOf.set(p.cardId, []); posOf.get(p.cardId)!.push(p) }
+  const names = await refsRepo.contragentNamesByIds(Array.from(new Set([
+    ...cards.map(c => c.contactId), ...(poss as any[]).map(p => p.supplierId)].filter(Boolean))) as string[])
+  const slug = (t: string) => { let h = 7; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return 'a' + Math.abs(h).toString(36) }
+  const rank = (c: any) => (c.nipa ? 1 : c.kind === 'purchase' ? 2 : 0)   // продано · отправил филиал · приход
+  cards.sort((a, b) => rank(a) - rank(b) || new Date(a.at).getTime() - new Date(b.at).getTime())
+  return { day: d, cards: cards.map(c => {
+    const ps = (posOf.get(c.id) || []).filter((p: any) => Number(p.qty) > 0)
+    const customer = c.contactId ? names[c.contactId] || '' : ''
+    const sups = Array.from(new Set(ps.map((p: any) => (p.supplierId ? names[p.supplierId] || '' : '')).filter(Boolean)))
+    const rcp = (byPurchase as Map<string, string[]>).get(c.id) || []
+    const to = customer || (rcp.length ? rcp[0] + (rcp.length > 1 ? ' +' + (rcp.length - 1) : '') : 'Центр-Склад')
+    const num = (t: string) => c.docs.filter((x: any) => x.type === t).map((x: any) => x.number)
+    const badge = c.nipa ? 'Нипа · ' + c.docs.map((x: any) => x.number).join(', ')
+      : c.kind === 'purchase' ? ['приход ' + num('purchase').join(', '), num('sale').length ? 'расход ' + num('sale').join(', ') : ''].filter(Boolean).join(' · ')
+      : 'расход ' + c.docs.map((x: any) => x.number).join(', ')
+    return {
+      id: slug(c.id + 'acc'), col: 'acc', code: c.id, k: c.kind === 'purchase' ? 'buy' : 'sell',
+      client: c.nipa ? 'Нипа листогиб → ' + (customer || c.fromName || '') : c.kind === 'purchase' ? (sups.join(', ') || 'поставщик') + ' → ' + to : customer || String(c.fromName || '').trim(),
+      who: c.nipa ? 'Нипа листогиб' : (creators as any)[c.id] || '', time: astanaDM_HM(c.at), badge, info: true, from: !c.nipa && c.kind !== 'purchase',
+      items: ps.map((p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', q: Number(p.qty), u: (p.unit && p.unit !== 'шт') ? p.unit : undefined, done: true })),
+    }
+  }) }
+}

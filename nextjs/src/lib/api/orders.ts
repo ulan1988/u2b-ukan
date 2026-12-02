@@ -114,6 +114,8 @@ export const logistBoardData = (uid?: string) => getObj<any>(`/api/logist/board$
 // 🕘 История карточек доски: uid — просмотр-как, orgId — админская доска всех логистов.
 export const logistHistory = (o: { uid?: string; orgId?: string } = {}) =>
   getArray<any>(`/api/logist/history${o.orgId ? `?all=1&orgId=${o.orgId}` : o.uid ? `?uid=${o.uid}` : ''}`)
+// «К учёту» на доске логиста: что проведено за день (YYYY-MM-DD). all — доска в админке (все логисты орг).
+export const logistAccounting = (day: string, o: { uid?: string; all?: boolean; orgId?: string } = {}) => { const q = new URLSearchParams({ date: day }); if (o.all) { q.set('all', '1'); if (o.orgId) q.set('orgId', o.orgId) } else if (o.uid) q.set('uid', o.uid); return getObj<any>(`/api/logist/accounting?${q}`, { day, cards: [] }) }
 export const logistBoardAll = (orgId?: string) => getObj<any>(`/api/logist/board?all=1${orgId ? `&orgId=${orgId}` : ''}`, { cols: [], cards: [] })
 export const clientOrders = (uid?: string) => getArray(`/api/client/orders${uid ? `?uid=${uid}` : ''}`)
 export const branchOrders = (uid?: string) => getArray(`/api/branch/orders${uid ? `?uid=${uid}` : ''}`)

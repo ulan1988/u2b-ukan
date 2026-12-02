@@ -8,7 +8,7 @@
 // по своим колонкам («Закуплено» / «Продано · Доставлено»); колонка Нипы свёрнута.
 import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { logistBoardData, logistBoardAll, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, deferPositions } from '@/lib/api/orders'
+import { logistBoardData, logistBoardAll, logistAccounting, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, deferPositions } from '@/lib/api/orders'
 import { fetchRefs } from '@/lib/api/refs'
 import { matchWords } from '@/lib/search'
 import { useLiveData } from '@/lib/live'
@@ -25,7 +25,7 @@ import type { Session } from '@/lib/auth'
 // запоминается на устройстве): живое обновление доски перезаписывает карточки и стёрло бы её.
 type Item = { p?: string; n: string; q: number; u?: string; r?: string; done?: boolean; got?: number | null; wait?: string }
 type Card = { id: string; col: string; code: string; client: string; who: string; time: string; pay?: string
-  k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
+  k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; from?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
 type Col = { id: string; name: string; fold?: boolean; stage?: boolean }
 
 const fact = (i: Item) => (i.got == null ? i.q : i.got)
@@ -132,8 +132,19 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     })()
   }, [user.id, viewAs, adminOrgId])
 
-  const shown = useMemo(() => cards.filter(c => (!admin || !day || String(c.time || '').startsWith(day)) && (!find.trim() ||
-    matchWords(find, c.client, c.code, c.who, ...c.items.map(i => i.n)))), [cards, find, day, admin])
+  // «К УЧЁТУ» (правило владельца 02.12.2026) — последняя колонка: что проведено за выбранный день, включая отправленное
+  // Нипой через Адал Строй. Свой день (по умолчанию сегодня), свой запрос; только чтение.
+  const todayYmd = () => new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)
+  const ymdOff = (off: number) => new Date(Date.now() + 5 * 3600e3 - off * 86400e3).toISOString().slice(0, 10)
+  const [accDay, setAccDay] = useState(todayYmd())
+  const [acc, setAcc] = useState<Card[]>([])
+  useLiveData(() => {
+    ;(async () => { const r: any = await logistAccounting(accDay, admin ? { all: true, orgId: adminOrgId } : { uid }); setAcc(Array.isArray(r?.cards) ? r.cards : []) })()
+  }, [user.id, viewAs, adminOrgId, accDay])
+  const colsAll = useMemo(() => [...cols, { id: 'acc', name: 'К учёту', stage: true } as Col], [cols])
+
+  const shown = useMemo(() => [...cards, ...acc].filter(c => (c.col === 'acc' || !admin || !day || String(c.time || '').startsWith(day)) && (!find.trim() ||
+    matchWords(find, c.client, c.code, c.who, ...c.items.map(i => i.n)))), [cards, acc, find, day, admin])
   const found = useMemo(() => (q.trim() ? prods.filter(p => matchWords(q, p.name)).slice(0, 8) : []), [q, prods])
 
   // КОПИРОВАНИЕ (просьба владельца 20.11.2026): 📋 рядом с датой — вся карточка с позициями и
@@ -153,7 +164,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const posLine = (it: Item) => it.n + ' — ' + fact(it) + ' ' + (it.u || 'шт')
   const cardText = (c: Card) => [
     c.code + ' · ' + c.time,
-    (c.info && !c.bought ? '' : 'от ') + c.client,
+    (c.info && !c.bought && !c.from ? '' : 'от ') + c.client,
     ...c.items.map((it, i) => (i + 1) + '. ' + posLine(it)),
     'Всего позиций: ' + c.items.length,
   ].filter(Boolean).join('\n')
@@ -234,7 +245,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   // ИСКЛЮЧЕНИЕ — колонки-этапы «Готов к отправке» и «Продано / Доставлено» (`stage`):
   // они стоят ВСЕГДА, даже пустые. Иначе логисту некуда вести карточку и не видно, что
   // закрыто за день (правило владельца 21.11.2026).
-  const visible = cols.filter(c => c.stage || drag || shown.some(x => x.col === c.id))
+  const visible = colsAll.filter(c => c.stage || drag || shown.some(x => x.col === c.id))
 
   if (loading) return <div style={{ padding: 30, color: '#fff' }}>Загрузка доски…</div>
 
@@ -310,21 +321,28 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
           )
           return (
             <section key={col.id} className="col"
-              onDragOver={e => e.preventDefault()} onDrop={() => { if (drag) move(drag, col.id); setDrag('') }}>
+              onDragOver={e => e.preventDefault()} onDrop={() => { if (drag && col.id !== 'acc') move(drag, col.id); setDrag('') }}>
               <div className="ch">
                 <div className="nm" title={col.name}>{col.name}</div>
                 <span className="n">{list.length}</span>
               </div>
+              {col.id === 'acc' && (
+                <div className="accday">
+                  <button className={accDay === ymdOff(0) ? 'on' : ''} onClick={() => setAccDay(ymdOff(0))}>Сегодня</button>
+                  <button className={accDay === ymdOff(1) ? 'on' : ''} onClick={() => setAccDay(ymdOff(1))}>Вчера</button>
+                  <input type="date" value={accDay} max={ymdOff(0)} title="что проведено за этот день" onChange={e => { if (e.target.value) setAccDay(e.target.value) }} />
+                </div>
+              )}
               {/* Свернуть — широкая кнопка по центру: пальцем в маленькую стрелку не попасть */}
               <button className="foldbtn" title="Свернуть колонку" onClick={() => setFold(f => ({ ...f, [col.id]: true }))}>⌄ свернуть</button>
               <div className="cards">
-                {list.length === 0 && <div className="none">пусто — перетащи сюда</div>}
+                {list.length === 0 && <div className="none">{col.id === 'acc' ? 'за этот день проведённого нет' : 'пусто — перетащи сюда'}</div>}
                 {list.map(c => {
                   const isOpen = open === c.id, isEd = ed === c.id, miss = c.items.filter(i => lack(i) > 0)
                   const nx = nextStep(c)
                   return (
                     <article key={c.id} className={'card' + (isEd ? ' edit' : '') + (c.info ? ' info' : '')}
-                      draggable={!ro} onDragStart={() => { if (!ro) setDrag(c.id) }} onDragEnd={() => setDrag('')}>
+                      draggable={!ro && c.col !== 'acc'} onDragStart={() => { if (!ro && c.col !== 'acc') setDrag(c.id) }} onDragEnd={() => setDrag('')}>
                       <div onClick={() => { setOpen(isOpen ? '' : c.id); setEd(''); setAdding(false) }}>
                         <div className="c1">
                           <span className="code">{c.code}</span><span>· {c.time}</span>
@@ -337,7 +355,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                               onClick={e => { e.stopPropagation(); setEd(isEd ? '' : c.id); setAdding(false); setQ('') }}>{isEd ? '✓ готово' : '✎ изменить'}</button>
                           )}
                         </div>
-                        <div className="c2">{(!c.info || c.bought) && <span className="pre">от </span>}{c.client}</div>
+                        <div className="c2">{(!c.info || c.bought || c.from) && <span className="pre">от </span>}{c.client}</div>
                         <div className="c3">
                           <span>{c.items.length} поз.</span>
                           {c.badge && <span className={'tag ' + (c.badge === 'Выполнено' ? 'ok' : 'wait')}>{c.badge}</span>}
@@ -488,6 +506,10 @@ const CSS = `
 .lb .foldcol{justify-content:flex-start}
 .lb .foldcol .v{padding:6px 0}
 .lb .cards{display:flex;flex-direction:column;gap:7px;padding:1px}
+.lb .accday{display:flex;gap:5px;align-items:center;margin:0 0 7px;flex-wrap:wrap}
+.lb .accday button{border:none;background:#e4e6ea;color:var(--muted);border-radius:6px;padding:6px 9px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
+.lb .accday button.on{background:var(--head);color:#fff}
+.lb .accday input{flex:1;min-width:118px;border:1px solid #d8dbe0;border-radius:6px;padding:5px 6px;font-size:12px;font-family:inherit;background:#fff;color:var(--text)}
 .lb .none{color:var(--faint);font-size:12px;text-align:center;padding:10px 4px}
 .lb .foldcol{flex:0 0 44px;width:44px;background:var(--surface2);border-radius:12px;padding:8px 0;display:flex;flex-direction:column;align-items:center;gap:8px;cursor:pointer}
 .lb .foldcol .v{writing-mode:vertical-rl;font-weight:800;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-height:70vh}

@@ -355,3 +355,22 @@ export async function nextPosSeq(cardId: string) {
   for (const r of rows) { const m = String(r.id).match(/-P(\d+)$/); if (m) max = Math.max(max, Number(m[1])) }
   return max + 1
 }
+
+// «К УЧЁТУ» на доске логиста (правило владельца 02.12.2026): карточки, по которым В ЭТОТ ДЕНЬ проведена накладная
+// головного (расход заказчику, приход по закупу), и отдельно — то, что филиал отправил заказчику ЧЕРЕЗ головного
+// (карточки «выполнено филиалом», день — по их расходной). Свои продажи филиала сюда не идут.
+export async function accountingCardsOfDay(orgId: string, day: string, userId: string, all: boolean) {
+  const own = await sqlClient`
+    select o.id, o.kind, o.contact_id::text contact_id, o.from_name, d.number, d.type, (d.created_at at time zone 'UTC') dcr
+    from documents d join orders o on o.id = d.source_order_id
+    where d.org_id = ${orgId} and d.status = 'posted' and d.date = ${day}::date and d.type in ('sale', 'purchase')
+      and o.org_id = ${orgId} and o.is_cancelled = false and coalesce(o.source, '') not in ('cashier', 'branch_done')
+      and (${all}::boolean or exists (select 1 from order_positions p where p.card_id = o.id and (p.resp_user_id = ${userId} or p.resp_user_id is null)))
+    order by d.created_at` as unknown as Array<any>
+  const nipa = await sqlClient`
+    select o.id, o.kind, o.contact_id::text contact_id, o.from_name, d.number, d.type, (d.created_at at time zone 'UTC') dcr
+    from orders o join documents d on d.id = o.linked_doc_id
+    where o.org_id = ${orgId} and o.source = 'branch_done' and o.is_cancelled = false and d.status = 'posted' and d.date = ${day}::date
+    order by d.created_at` as unknown as Array<any>
+  return { own, nipa }
+}
