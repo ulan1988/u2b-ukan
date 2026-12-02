@@ -101,6 +101,12 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const holdN = (c: Card) => c.items.filter(isH).length
   const toggleHold = (i: Item) => { if (!i.p) return; const h = { ...hold }; if (h[i.p]) delete h[i.p]; else h[i.p] = true; saveHold(h) }
   const [msg, setMsg] = useState('')
+  // КОНТРОЛЬНЫЙ ВОПРОС — КРУПНО И НА ВЕСЬ ЭКРАН (слово владельца 02.12.2026: «вопрос надо задавать чётко, видимо, а то у тебя
+  // вообще не видно, что написано»). Системное окошко браузера с мелким сплошным текстом заменено своим: что за кнопка,
+  // какая карточка и чьи позиции, что произойдёт — по пунктам, и две большие кнопки. Первые полсекунды «Да» не принимается.
+  const [ask, setAsk] = useState<null | { title: string; code: string; client: string; items: string[]; notes: string[]; yes: string; back?: boolean; run: () => void }>(null)
+  const askAt = useRef(0)
+  const openAsk = (a: NonNullable<typeof ask>) => { askAt.current = Date.now(); setAsk(a) }
   const uid = viewAs ? user.id : undefined
   const say = (t: string) => { setMsg(t); setTimeout(() => setMsg(''), 4000) }
   const boardData = () => (admin ? logistBoardAll(adminOrgId) : logistBoardData(uid))
@@ -195,15 +201,15 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     if (!live.length) { say(held.length ? 'все позиции отложены — проводить нечего' : 'нечего проводить'); return }
     const miss = live.filter(i => lack(i) > 0)
     const what = nx.to === 'ready' ? 'Закуплено' : 'Продано / Доставлено'
-    const q = miss.length
-      ? 'По ' + miss.length + ' поз. факт меньше заказанного — кол-во в карточке станет фактическим, остаток просто уйдёт. Проводим «' + what + '»?'
-      : 'Провести «' + what + '» по ' + live.length + ' поз.?'
-    const q1 = held.length ? q + '\n\n⏸ Отложено ' + held.length + ' поз. (' + held.map(i => alias(i.n).short).join(', ') + ') — уйдут в карточку-продолжение ' + c.code + '-2 и останутся в этой колонке, накладная на них — когда довезёте.' : q
     // КУСОК ЕДЕТ САМ (правило владельца 02.12.2026): остальные куски этой же карточки не ждём — они уходят в продолжение
     const others = cards.filter(x => x.code === c.code && x.id !== c.id && !x.bought).reduce((s, x) => s + x.items.filter(i => i.p && !i.done).length, 0)
-    const q2 = others ? q1 + '\n\nНакладная выпишется сразу на этот кусок. Остальные ' + others + ' поз. этой карточки (у других поставщиков или ещё не пришли) останутся в работе отдельной карточкой ' + c.code + '-2.' : q1
-    if (!confirm(q2)) return
-    act(what, async () => {
+    const notes = [
+      nx.to === 'ready' ? 'Выпишется приходная на эти позиции — товар встанет на склад.' : 'Выпишется расходная — товар уйдёт со склада, долг ляжет на «' + c.client + '».',
+      miss.length ? 'По ' + miss.length + ' поз. факт меньше заказанного — кол-во в карточке станет фактическим, остаток уйдёт.' : '',
+      held.length ? '⏸ Отложено ' + held.length + ' поз. (' + held.map(i => alias(i.n).short).join(', ') + ') — останутся в этой колонке карточкой ' + c.code + '-2, накладная на них — когда довезёте.' : '',
+      others ? 'Остальные ' + others + ' поз. этой карточки (у других поставщиков или ещё не пришли) останутся в работе карточкой ' + c.code + '-2.' : '',
+    ].filter(Boolean)
+    const run = () => {     act(what, async () => {
       // Сначала отложенное — в карточку-продолжение, иначе накладная не выпишется (она ждёт всю карточку).
       // Всё остальное незакрытое в карточке (отложенное, куски других поставщиков, позиции заявки, которые ещё ждут закупа)
       // уходит в продолжение одним движением — сервер сам знает, что осталось.
@@ -215,7 +221,9 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
         await setPosStatus(c.code, 'Доставлено', i.p as string)
       }
     })
-    setOpen(''); setEd('')
+    setOpen(''); setEd('') }
+    openAsk({ title: what, code: c.code, client: c.client, notes, run,
+      items: live.map(i => i.n + ' — ' + fact(i) + (i.u ? ' ' + i.u : '')), yes: nx.to === 'ready' ? '✓ Да, закуплено' : '✓ Да, продано' })
   }
 
   // ↩ ШАГ НАЗАД (правило владельца 23.11.2026): ошибочно нажали «Закуплено» или «Продано / Доставлено» —
@@ -232,9 +240,9 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     if (c.col === 'ready' && c.k === 'sell') return { label: '↩ назад', ask: 'Вернуть ' + c.code + ' назад к поставщику?\n\nПриходная по её закупу будет сторнирована: товар уйдёт со склада, долг поставщику снимется, карточка продажи исчезнет, закуп снова встанет в колонку поставщика.' }
     return null
   }
-  async function goBack(c: Card) {
+  async function goBack(c: Card, sure = false) {
     const b = backStep(c); if (!b || busy) return
-    if (!confirm(b.ask)) return
+    if (!sure) { const parts = b.ask.split('\n\n'); openAsk({ title: 'Вернуть назад', code: c.code, client: c.client, items: [], notes: parts.slice(1).length ? parts.slice(1) : parts, yes: '✓ Да, вернуть', back: true, run: () => { goBack(c, true) } }); return }
     setBusy(true); busyRef.current = true
     try {
       const r = await orderAction(c.code, 'stepBack', c.bought ? { posIds: c.items.map(i => i.p).filter(Boolean) } : {})
@@ -257,6 +265,26 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   return (
     <div className={'lb' + (admin ? ' adm' : '')}>
       <style>{CSS}</style>
+      {ask && (
+        <div className="askbg" onClick={() => setAsk(null)}>
+          <div className="askbox" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className={'askt' + (ask.back ? ' back' : '')}>{ask.title}?</div>
+            <div className="askc"><b>{ask.code}</b> · от {ask.client}</div>
+            {ask.items.length > 0 && (
+              <div className="aski">
+                <div className="askn">{ask.items.length} поз.</div>
+                {ask.items.slice(0, 8).map((t, i) => <div key={i} className="askrow">{t}</div>)}
+                {ask.items.length > 8 && <div className="askrow more">… и ещё {ask.items.length - 8}</div>}
+              </div>
+            )}
+            {ask.notes.map((t, i) => <div key={i} className="asknote">{t}</div>)}
+            <div className="askbtn">
+              <button className="no" onClick={() => setAsk(null)}>✕ Нет</button>
+              <button className={'yes' + (ask.back ? ' back' : '')} onClick={() => { if (Date.now() - askAt.current < 500) return; const r = ask.run; setAsk(null); r() }}>{ask.yes}</button>
+            </div>
+          </div>
+        </div>
+      )}
       <header className="top">
         {admin ? (
           <>
@@ -568,6 +596,23 @@ const CSS = `
 .lb .act.main{background:var(--ok);border:none;color:#fff;padding:6px 11px;font-size:12.5px}
 .lb .act.back{background:#fff;border:1.5px solid #c7873a;color:#8a4b00;padding:5px 10px;font-size:12px}
 .lb .act.back:disabled{opacity:.5;cursor:default}
+.lb .askbg{position:fixed;inset:0;z-index:9000;background:rgba(9,30,66,.62);display:flex;align-items:center;justify-content:center;padding:14px}
+.lb .askbox{background:#fff;color:var(--text);border-radius:14px;width:min(460px,100%);max-height:92vh;overflow:auto;padding:18px 18px 16px;box-shadow:0 18px 50px rgba(0,0,0,.35)}
+.lb .askt{font-size:24px;font-weight:800;line-height:1.15;color:#1f7a3a;margin-bottom:6px}
+.lb .askt.back{color:#8a4b00}
+.lb .askc{font-size:15.5px;margin-bottom:10px}
+.lb .askc b{font-family:'JetBrains Mono',monospace;color:#0c5cab}
+.lb .aski{background:var(--surface2);border-radius:10px;padding:9px 12px;margin-bottom:10px}
+.lb .askn{font-size:12.5px;font-weight:800;color:var(--muted);margin-bottom:4px}
+.lb .askrow{font-size:15.5px;font-weight:600;padding:3px 0;border-top:1px solid #e3e6ea}
+.lb .askrow:first-of-type{border-top:none}
+.lb .askrow.more{font-weight:500;color:var(--muted)}
+.lb .asknote{font-size:14.5px;line-height:1.4;padding:7px 0;border-top:1px solid #edf0f3}
+.lb .askbtn{display:flex;gap:10px;margin-top:12px}
+.lb .askbtn button{flex:1;min-height:52px;border-radius:10px;font-size:16.5px;font-weight:800;cursor:pointer;font-family:inherit}
+.lb .askbtn .no{background:#fff;border:2px solid #c3c9d1;color:var(--text)}
+.lb .askbtn .yes{background:#1f8f43;border:none;color:#fff;flex:1.4}
+.lb .askbtn .yes.back{background:#b5670f}
 .lb .dom{margin-top:7px;border-left:3px solid var(--warn);background:var(--warn-soft);border-radius:6px;padding:6px 8px;font-size:11.5px;line-height:1.4;color:var(--text)}
 .lb .dom b{color:var(--warn)}
 .lb .dom .row{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
