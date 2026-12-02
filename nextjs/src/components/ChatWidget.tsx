@@ -19,6 +19,8 @@ function fmtWhen(iso: string | null) {
 }
 const seenKey = (cardId: string) => `chat-seen-${cardId}`
 
+// В списке — только чаты карточек, которые касаются этого человека: он заказчик, поставщик, сам писал,
+// либо это головной/логист (правило 02.12.2026, решает сервер — message.service.sees).
 // Плавающий чат-виджет: пузырь в правом нижнем углу + список чатов по заказам,
 // «новые» = позже моего lastSeen (localStorage). orgId — скоуп по организации/филиалу.
 // placement: 'bottom' — плавающая кнопка снизу (по умолчанию); 'top' — плавающая сверху справа (не закрывает контент);
@@ -31,9 +33,9 @@ function ChatWidget({ myId, orgId, bottomOffset = 24, placement = 'bottom', topO
   useEffect(() => setMounted(true), [])
 
   const load = useCallback(async () => {
-    try { const d = await chatThreads(orgId) as Thread[]; setThreads(Array.isArray(d) ? d : []) } catch {}
-  }, [orgId])
-  useLiveData(load, [orgId])
+    try { const d = await chatThreads(orgId, myId) as Thread[]; setThreads(Array.isArray(d) ? d : []) } catch {}
+  }, [orgId, myId])
+  useLiveData(load, [orgId, myId])
 
   function isNew(t: Thread): boolean {
     if (!mounted || !t.lastAt) return false

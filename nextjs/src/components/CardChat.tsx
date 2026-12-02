@@ -41,12 +41,12 @@ export default function CardChat({ cardId, myId, height = 300, onCount }: {
 
   const load = useCallback(async () => {
     try {
-      const arr = await listMessages(cardId) as Msg[]
+      const arr = await listMessages(cardId, myId) as Msg[]
       setMsgs(Array.isArray(arr) ? arr : [])
       if (lastCountRef.current !== arr.length) { lastCountRef.current = arr.length; onCountRef.current?.(arr.length) }
     } finally { setLoaded(true) }
-  }, [cardId])
-  useLiveData(load, [cardId])
+  }, [cardId, myId])
+  useLiveData(load, [cardId, myId])
 
   useEffect(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight }, [msgs.length])
 

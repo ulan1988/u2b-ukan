@@ -89,9 +89,10 @@ export const listHistory = (orgId: string, f: { user?: string; from?: string; to
   return getArray(`/api/history?${p}`)
 }
 
-export const listMessages = (cardId: string) => getArray(`/api/orders/${cardId}/messages`)
+// uid — чей это кабинет: админ, открывший кабинет «от имени», видит чат глазами кабинета (правило 02.12.2026).
+export const listMessages = (cardId: string, uid?: string) => getArray(`/api/orders/${cardId}/messages${uid ? `?uid=${uid}` : ''}`)
 export const sendMessage = (cardId: string, text: string) => post(`/api/orders/${cardId}/messages`, { text })
-export const chatThreads = (orgId?: string) => getArray(`/api/chat/threads${orgId ? `?orgId=${orgId}` : ''}`)
+export const chatThreads = (orgId?: string, uid?: string) => { const q = new URLSearchParams(); if (orgId) q.set('orgId', orgId); if (uid) q.set('uid', uid); const s = q.toString(); return getArray(`/api/chat/threads${s ? `?${s}` : ''}`) }
 
 // Позиции карточки (правка/добавление) — логист/филиал.
 export async function updatePosition(cardId: string, posId: string, patch: any) {
