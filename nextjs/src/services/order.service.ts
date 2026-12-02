@@ -1239,23 +1239,6 @@ export async function splitRest(cardId: string, keepIds: string[], actor?: Sessi
   return deferPositions(cardId, rest.map(p => String(p.id)), actor, '➗ Остальное идёт своим ходом:')
 }
 
-// КУПЛЕННЫЙ КУСОК, ЗАСТРЯВШИЙ БЕЗ ПРИХОДНОЙ: позиции отмечены «Закуплено» по старому порядку (приходная ждала весь закуп).
-// Проводим купленное сейчас: некупленное уходит в продолжение, по остальному выписывается приходная.
-export async function postBoughtPiece(cardId: string, actor?: Session | null) {
-  const [order]: any[] = await repo.getOrder(cardId)
-  if (!order) return { ok: false as const, error: 'Карточка не найдена' }
-  if (order.isCancelled) return { ok: false as const, error: 'Карточка отменена' }
-  if (order.linkedDocId || order.posted1c) return { ok: false as const, error: 'Карточка уже проведена' }
-  const done = ((await repo.positionsByCard(cardId)) as any[]).filter(p => p.status === 'Доставлено')
-  if (!done.length) return { ok: false as const, error: 'В карточке нет купленных позиций' }
-  const sp = await splitRest(cardId, done.map(p => String(p.id)), actor)
-  if (!sp.ok) return sp
-  const { postOrderInvoice } = await import('./invoice.service')
-  const r: any = await postOrderInvoice(cardId, actor)
-  if (!r?.ok) return { ok: false as const, error: r?.error || 'Не удалось провести накладную' }
-  return { ok: true as const, id: sp.id, moved: sp.moved }
-}
-
 // ↩ НАЗАД ДЛЯ КУПЛЕННОГО КУСКА ЗАКУПА (правило владельца 02.12.2026). Закуп режется на куски по поставщикам; «Закуплено»
 // нажали на одном куске по ошибке — возвращаем К ПОСТАВЩИКУ только его позиции, остальные куски не трогаем. Работает,
 // пока закуп не проведён: накладных по нему ещё нет, сторнировать нечего — позиции просто снова «не куплено».

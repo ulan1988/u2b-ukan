@@ -232,20 +232,6 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     if (c.col === 'ready' && c.k === 'sell') return { label: '↩ назад', ask: 'Вернуть ' + c.code + ' назад к поставщику?\n\nПриходная по её закупу будет сторнирована: товар уйдёт со склада, долг поставщику снимется, карточка продажи исчезнет, закуп снова встанет в колонку поставщика.' }
     return null
   }
-  // Купленный кусок, застрявший без приходной (отмечен «Закуплено» по старому порядку): провести его сейчас.
-  async function postBought(c: Card) {
-    if (ro || busy) return
-    const rest = cards.filter(x => x.code === c.code && !x.bought).reduce((s, x) => s + x.items.filter(i => i.p && !i.done).length, 0)
-    if (!confirm('Оприходовать купленное по ' + c.code + '?\n\nПриходная выпишется на ВСЕ купленные позиции этой карточки (у каждого поставщика своя), товар встанет на склад, заявка заказчика по ним уйдёт в «Готов к отправке» — можно продавать.' + (rest ? '\n\nЕщё не купленные ' + rest + ' поз. останутся в работе отдельной карточкой ' + c.code + '-2.' : ''))) return
-    setBusy(true); busyRef.current = true
-    try {
-      const r = await orderAction(c.code, 'postBought')
-      await reload()
-      say(r.ok ? '✓ оприходовано — заявку можно продавать' : '⚠ ' + (r.error || 'не удалось оприходовать'))
-    } catch (e: any) { say('⚠ не удалось оприходовать'); console.error('postBought', e) }
-    finally { setBusy(false); busyRef.current = false }
-    setOpen(''); setEd('')
-  }
   async function goBack(c: Card) {
     const b = backStep(c); if (!b || busy) return
     if (!confirm(b.ask)) return
@@ -447,7 +433,6 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                             <span className="t">Позиций <b>{c.items.length}</b>{holdN(c) > 0 && <> · <b style={{ color: 'var(--hold)' }}>отложено {holdN(c)}</b></>}{doneN(c) > 0 && <> · проведено {doneN(c)}</>}
                               {miss.length > 0 && <> · <b style={{ color: 'var(--bad)' }}>недовоз {miss.length}</b></>}</span>
                             {isEd && !adding && <button className="act" onClick={() => setAdding(true)}>＋ позиция</button>}
-                            {c.bought && !ro && <button className="act main" disabled={busy} onClick={() => postBought(c)}>✓ Оприходовать</button>}
                             {!c.info && nx && !ro && <button className="act main" onClick={() => provesti(c)}>{nx.label}{holdN(c) > 0 ? ' · ' + (c.items.filter(i => i.p && !i.done).length - holdN(c)) + ' поз.' : ''}</button>}
                           </div>
 
