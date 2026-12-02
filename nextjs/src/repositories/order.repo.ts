@@ -356,14 +356,15 @@ export async function nextPosSeq(cardId: string) {
   return max + 1
 }
 
-// «К УЧЁТУ» на доске логиста (правило владельца 02.12.2026): карточки, по которым В ЭТОТ ДЕНЬ проведена накладная
-// головного (расход заказчику, приход по закупу), и отдельно — то, что филиал отправил заказчику ЧЕРЕЗ головного
-// (карточки «выполнено филиалом», день — по их расходной). Свои продажи филиала сюда не идут.
+// «К УЧЁТУ» на доске логиста (правило владельца 02.12.2026): ТОЛЬКО ДОСТАВЛЕННОЕ — карточки, по которым В ЭТОТ ДЕНЬ
+// проведена РАСХОДНАЯ головного заказчику, и отдельно — то, что филиал отправил заказчику ЧЕРЕЗ головного (карточки
+// «выполнено филиалом», день — по их расходной). Приходы по закупу сюда НЕ идут: сделка «закуп → продажа» стояла
+// в колонке дважды (приход и расход на один и тот же товар) — владелец: «бардак получился». Свои продажи филиала тоже нет.
 export async function accountingCardsOfDay(orgId: string, day: string, userId: string, all: boolean) {
   const own = await sqlClient`
-    select o.id, o.kind, o.contact_id::text contact_id, o.from_name, d.number, d.type, (d.created_at at time zone 'UTC') dcr
-    from documents d join orders o on o.id = d.source_order_id
-    where d.org_id = ${orgId} and d.status = 'posted' and d.date = ${day}::date and d.type in ('sale', 'purchase')
+    select o.id, o.kind, o.contact_id::text contact_id, o.from_name, d.number, d.type, (d.created_at at time zone 'UTC') dcr, dc.name doc_cag
+    from documents d join orders o on o.id = d.source_order_id left join contragents dc on dc.id = d.contragent_id
+    where d.org_id = ${orgId} and d.status = 'posted' and d.date = ${day}::date and d.type = 'sale'
       and o.org_id = ${orgId} and o.is_cancelled = false and coalesce(o.source, '') not in ('cashier', 'branch_done')
       and (${all}::boolean or exists (select 1 from order_positions p where p.card_id = o.id and (p.resp_user_id = ${userId} or p.resp_user_id is null)))
     order by d.created_at` as unknown as Array<any>
