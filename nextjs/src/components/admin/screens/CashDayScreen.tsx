@@ -68,15 +68,17 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
 
   // Прибыль дня: посчитать (деньги дня делятся на себестоимость и наценку), провести, отменить.
   // «💵 Вернуть долг»: приход на выбранный счёт, привязан к накладной этого чека.
+  // ДЕНЬ ПРИХОДА = ДЕНЬ, ОТКРЫТЫЙ В «КАССЕ ДНЯ» (правка 03.12.2026): раньше дата не передавалась и приход всегда
+  // ложился сегодняшним днём — долг, принятый на экране 29.11 и 30.11, встал 03.12 и в тех днях его не было видно.
   async function doPayDebt() {
     if (!debtFor) return
     const sum = Math.round(Number(String(debtSum).replace(/\s/g, '').replace(',', '.')) || 0)
     if (!(sum > 0)) { toast('Укажите сумму'); return }
     if (!debtAcc) { toast('Выберите счёт'); return }
     setDebtBusy(true)
-    const r: any = await payDebt({ cardId: debtFor.id, splits: [{ accountId: debtAcc, amount: sum }] })
+    const r: any = await payDebt({ cardId: debtFor.id, splits: [{ accountId: debtAcc, amount: sum }], date })
     setDebtBusy(false)
-    if (r.ok) { toast(`✓ Погашено ${m(sum)} ₸ · ${debtFor.customer || ''}`); setDebtFor(null); setDebtSum(''); load() }
+    if (r.ok) { toast(`✓ Погашено ${m(sum)} ₸ · ${debtFor.customer || ''} · день ${fmtDMY(date)}`); setDebtFor(null); setDebtSum(''); load() }
     else toast('⚠ ' + (r.error || 'Не удалось'))
   }
 
@@ -471,7 +473,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                   style={{ marginLeft: 10, border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 8, padding: '6px 12px', cursor: 'pointer', fontSize: 12.5, fontWeight: 800, fontFamily: 'inherit', whiteSpace: 'nowrap' }}>💵 Вернуть долг</button>
               </div>
             ))}
-            {debtsOpen && <div style={{ padding: '6px 16px 10px', fontSize: 11.5, color: COLORS.textLight }}>Клиент принёс деньги — «💵 Вернуть долг»: приход сегодняшним днём на выбранный счёт.</div>}
+            {debtsOpen && <div style={{ padding: '6px 16px 10px', fontSize: 11.5, color: COLORS.textLight }}>Клиент принёс деньги — «💵 Вернуть долг»: приход на выбранный счёт днём, открытым на этом экране ({fmtDMY(date)}).</div>}
           </div>
         )}
 
@@ -487,7 +489,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                 </select>
               </div>
               <div>
-                <div style={{ fontSize: 12, color: COLORS.textLight, marginBottom: 4 }}>Сумма (сегодня)</div>
+                <div style={{ fontSize: 12, color: date === todayStr() ? COLORS.textLight : '#c0532a', fontWeight: date === todayStr() ? 400 : 800, marginBottom: 4 }}>Сумма · день прихода {fmtDMY(date)}{date === todayStr() ? ' (сегодня)' : ' — задним числом'}</div>
                 <input value={debtSum} inputMode="decimal" autoFocus onChange={e => setDebtSum(e.target.value.replace(/[^0-9.,]/g, ''))}
                   style={{ width: '100%', padding: 12, borderRadius: 10, border: `1.5px solid ${COLORS.border}`, fontSize: 20, fontFamily: 'Consolas, monospace', fontWeight: 800, textAlign: 'right', boxSizing: 'border-box' }} />
               </div>
