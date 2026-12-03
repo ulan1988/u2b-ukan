@@ -551,12 +551,37 @@ function RowModal({ row, accounts, cags, orgId, defAcc, date, onClose, onSaved, 
   const cName = cags.find((c: any) => c.id === cid)?.name || row.contragent || row.who
   const canPay = !!cid && row.type !== 'mv' && row.type !== 'service'
 
-  useEffect(() => { if (cid) finOpenInvoices(cid, row.type).then((r: any) => setInv(r?.data || [])); else setInv([]) }, [cid]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Окно честно говорит, что происходит (правка 03.12.2026): пока накладные и движение грузятся — «Загружаю…»,
+  // запрос оборвался — ошибка и «Повторить». Раньше в обоих случаях стояло «нет неоплаченных накладных — будет аванс»,
+  // и выглядело так, будто у контрагента нет документов.
+  const [invLoad, setInvLoad] = useState(false)
+  useEffect(() => {
+    if (!cid) { setInv([]); setInvLoad(false); return }
+    let off = false; setInvLoad(true)
+    finOpenInvoices(cid, row.type).then((r: any) => { if (off) return; setInv(Array.isArray(r?.data) ? r.data : []); setInvLoad(false) })
+    return () => { off = true }
+  }, [cid]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Движение контрагента (накладные + документы оплат) и выбранное основание-оплата.
   const [mov, setMov] = useState<any>(null)
   const [basisPay, setBasisPay] = useState<string | null>(row.basisPayId || null)
-  useEffect(() => { if (cid && row.type !== 'mv' && row.type !== 'service') finBasis(cid, row.type, row.id || null).then((r: any) => setMov(r?.data || null)); else setMov(null) }, [cid]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [movLoad, setMovLoad] = useState(false)
+  const [movErr, setMovErr] = useState('')
+  const [movTry, setMovTry] = useState(0)
+  useEffect(() => {
+    if (!(cid && row.type !== 'mv' && row.type !== 'service')) { setMov(null); setMovErr(''); setMovLoad(false); return }
+    let off = false; setMovLoad(true); setMovErr('')
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.id || '')
+    const ask = (left: number): Promise<void> => finBasis(cid, row.type, isUuid ? row.id : null).then((r: any) => {
+      if (off) return
+      if (r?.ok && Array.isArray(r.data?.rows)) { setMov(r.data); setMovLoad(false); return }
+      if (left > 0) return new Promise<void>(res => setTimeout(res, 700)).then(() => ask(left - 1))
+      setMov(null); setMovErr(r?.error || 'нет ответа сервера'); setMovLoad(false)
+    })
+    ask(1)
+    return () => { off = true }
+  }, [cid, movTry]) // eslint-disable-line react-hooks/exhaustive-deps
+  const movDrafts: any[] = (mov?.drafts || [])
   const movRows: any[] = (mov?.rows || [])
   const basisDocs = movRows.filter((m: any) => m.kind === 'doc' && m.pick)
   // сальдо: + контрагент должен нам, − мы должны ему (аванс); строка-черновик ещё не в движении
@@ -618,8 +643,10 @@ function RowModal({ row, accounts, cags, orgId, defAcc, date, onClose, onSaved, 
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, marginBottom: 12, paddingBottom: 8, borderBottom: '1px solid #eee' }}><span>Сумма всего</span><span style={{ fontFamily: 'Consolas, monospace' }}>{fmt(target)}</span></div>
 
-        {canPay && (inv.length === 0
-          ? <div style={{ fontSize: 13, color: '#6b7686' }}>{movRows.some((m: any) => m.pick) ? 'Неоплаченных накладных нет — отметьте основание ниже (документ оплаты или возврат). Без основания пройдёт как аванс.' : 'У контрагента нет неоплаченных накладных — будет предоплата (аванс).'}</div>
+        {canPay && (invLoad || movLoad) && <div style={{ fontSize: 13, color: '#6b7686' }}>⏳ Загружаю накладные и оплаты контрагента…</div>}
+        {canPay && !movLoad && movErr && <div style={{ fontSize: 13, color: '#b42318', marginBottom: 6 }}>Не удалось загрузить движение контрагента ({movErr}). <button onClick={() => setMovTry(t => t + 1)} style={{ ...btn, fontSize: 12, padding: '3px 9px', marginLeft: 4 }}>↻ Повторить</button></div>}
+        {canPay && !invLoad && !movLoad && (inv.length === 0
+          ? <div style={{ fontSize: 13, color: '#6b7686' }}>{movErr ? '' : movRows.some((m: any) => m.pick) ? (row.type === 'out' ? 'Неоплаченных приходных нет' : 'Неоплаченных расходных нет') + ' — отметьте основание ниже (документ оплаты или возврат). Без основания пройдёт как аванс.' : movRows.length ? 'В движении ниже нет документа, который можно отметить основанием, — пройдёт как предоплата (аванс).' : 'У контрагента нет ни накладных, ни оплат — будет предоплата (аванс).'}</div>
           : <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
               <span style={{ fontSize: 12.5, color: '#6b7686' }}>Кликните накладную для погашения (сумма подставится):</span>
@@ -642,7 +669,13 @@ function RowModal({ row, accounts, cags, orgId, defAcc, date, onClose, onSaved, 
             <div style={{ marginTop: 6, fontSize: 13 }}>Распределено: <b style={{ color: allocTotal > 0 && Math.abs(allocTotal - target) < 1e-9 ? '#0f7b3d' : '#8a6d00' }}>{fmt(allocTotal)}</b> из {fmt(target)}</div>
           </>)}
 
-        {canPay && movRows.length > 0 && (
+        {canPay && !movLoad && movDrafts.length > 0 && (
+          <div style={{ marginTop: 10, fontSize: 12.5, color: '#8a6d00', background: '#fff8e1', border: '1px solid #f0d98a', borderRadius: 4, padding: '6px 9px' }}>
+            ⚠ Не проведено в листе — в движении этого ещё нет, основанием не выбрать, пока строка не проведена:
+            {movDrafts.map((d: any, i: number) => <div key={i} style={{ fontFamily: 'Consolas, monospace', marginTop: 2 }}>{(d.date || '').split('-').reverse().join('.')} · {d.article} · {d.type === 'out' ? '−' : '+'}{fmt(d.amount)}</div>)}
+          </div>
+        )}
+        {canPay && !movLoad && movRows.length > 0 && (
           <div style={{ marginTop: 12 }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: '#6b7686', marginBottom: 4 }}>ДВИЖЕНИЕ КОНТРАГЕНТА · накладные и документы оплат{movRows.some((m: any) => m.pick) ? ' — отметьте основание' : ''}</div>
             <div style={{ maxHeight: 230, overflowY: 'auto', border: '1px solid #d0d5db', borderRadius: 4 }}>

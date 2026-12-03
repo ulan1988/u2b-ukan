@@ -344,5 +344,15 @@ export const movementPays = (orgId: string, contragentId: string, exceptRowId: s
       and p.date >= coalesce((select opening_as_of from organizations o where o.id = p.org_id), '0001-01-01'::date)
     order by p.date, p.created_at` as unknown as Promise<Array<{ id: string; direction: string; amount: number; date: string; comment: string | null; account: string | null; docNumber: string | null; used: number }>>
 
+// Непроведённые строки листа «Деньги» по контрагенту (кроме открытой): их платежа ещё нет, поэтому в движении
+// они не стоят и основанием быть не могут — окно строки показывает их подсказкой «сначала проведите».
+export const movementDrafts = (orgId: string, contragentId: string, exceptRowId: string | null) =>
+  sqlClient`select r.date::text date, r.type, r.article,
+      coalesce((select sum(abs(am.amount)) from fin_row_amounts am where am.row_id=r.id), 0)::float amount
+    from fin_rows r
+    where r.org_id=${orgId} and r.contragent_id=${contragentId} and r.status<>'posted'
+      and (${exceptRowId}::uuid is null or r.id <> ${exceptRowId}::uuid)
+    order by r.date, r.sort_order` as unknown as Promise<Array<{ date: string; type: string; article: string; amount: number }>>
+
 export const paymentBrief = (id: string) =>
   sqlClient`select date::text date, amount::float amount from payments where id=${id}` as unknown as Promise<Array<{ date: string; amount: number }>>

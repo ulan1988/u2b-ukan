@@ -288,8 +288,9 @@ export const openInvoices = (orgId: string, contragentId: string, dir: string) =
 // fin_rows.basis_pay_id: по нему видно, сколько с этой оплаты уже вернули. Сальдо: + нам должны, − мы должны.
 export async function contragentBasis(orgId: string, contragentId: string, dir: string, rowId?: string | null) {
   const { contragentOpening } = await import('../repositories/finance.repo')
-  const [docs, pays, opening] = await Promise.all([
+  const [docs, pays, opening, draftRows] = await Promise.all([
     fin.movementDocs(orgId, contragentId), fin.movementPays(orgId, contragentId, rowId || null), contragentOpening(orgId, contragentId),
+    fin.movementDrafts(orgId, contragentId, rowId || null),
   ])
   const title: Record<string, string> = { sale: 'Расходная накладная', purchase: 'Приходная накладная', return_in: 'Возврат от клиента', return_out: 'Возврат поставщику' }
   const out = dir !== 'in'
@@ -309,7 +310,9 @@ export async function contragentBasis(orgId: string, contragentId: string, dir: 
     }),
   ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
   const balance = rows.reduce((s, r) => s + r.inc - r.dec, num(opening))
-  return { opening: num(opening), balance, rows }
+  // Непроведённые строки листа с суммой: платежа по ним ещё нет — в движении их не видно, основанием не выбрать.
+  const drafts = draftRows.filter(d => num(d.amount) > 0.004).map(d => ({ date: d.date, article: d.article, type: d.type, amount: num(d.amount) }))
+  return { opening: num(opening), balance, rows, drafts }
 }
 export const listFinFavorites = (orgId: string) => fin.favorites(orgId)
 export const listExpenseArticles = (orgId: string) => fin.expenseArticles(orgId)
