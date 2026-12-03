@@ -1472,6 +1472,10 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
       && p.waitReason !== 'procure' && Number(p.qty) > 0)
     const nipa = o.source === 'branch_done' || (open.length > 0 && open.every((p: any) => supName(p.supplierId) === 'Нипа листогиб'))
     if (nipa) {
+      // ВЫПОЛНЕННОЕ ЛИСТОГИБОМ — ТОЛЬКО ЗА СЕГОДНЯ (слово владельца 03.12.2026). Раньше в колонке копились карточки
+      // «Выполнено» за три недели (30 штук), и сегодняшние терялись. Прошлые дни смотрят в «К учёту» по дате.
+      // Невыполненное (ждёт, в работе) показываем всегда — незавершённую работу датой не прячем.
+      if (o.source === 'branch_done' && o.status === 'Выполнено' && (dayOf(o.delivered) || dayOf(o.createdAt)) !== nowDay) continue
       cols.set('nipa', { id: 'nipa', name: 'Заказ Нипа листогибу', fold: true })
       put('nipa', o, o.positions, { badge: o.status, info: true })
       continue
