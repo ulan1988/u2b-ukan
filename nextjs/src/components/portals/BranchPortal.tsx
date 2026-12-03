@@ -26,6 +26,7 @@ import ProductionWorkbench from '@/components/portals/ProductionWorkbench'
 import SpecProjectWorkbench from '@/components/portals/SpecProjectWorkbench'
 import ContragentPicker from '@/components/ContragentPicker'
 import IncomingCall from '@/components/portals/IncomingCall'
+import FreeReturnSheet from '@/components/FreeReturnSheet'
 
 const PRIMARY = '#d4613a', BG = '#f1efec'
 type Tab = 'production' | 'spec' | 'sheets' | 'produce' | 'out' | 'new' | 'finance' | 'shift' | 'profit' | 'docs'
@@ -91,6 +92,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   const isZK = (o: any) => /^ЗК-/.test(o.id || '')
   const fmtCode = (id: string) => isZK({ id }) ? id.replace(/-/g, ' ') : id
   function showMsg(m: string) { setToast(m); setTimeout(() => setToast(''), 3000) }
+  const [frOpen, setFrOpen] = useState(false)   // «↩ Возврат без чека» — окно возврата товара от клиента
   // Товары/контрагенты — по орг ФИЛИАЛА (не по сессии смотрящего), иначе цены продажи (product_prices)
   // берутся от чужой орг (админ = головной → цены 0) и не подтягиваются в стол мастера.
   useEffect(() => { fetchRefs(user.orgId).then((r: any) => { setCags((r.contragents || []).filter((c: any) => !c.archived)); setProducts(r.products || []); setBpAccounts((r.cashAccounts || []).filter((a: any) => a.orgId === user.orgId)); const hq = (r.organizations || []).find((o: any) => o.kind === 'hq'); if (hq) setHqId(hq.id) }) }, [user.orgId])
@@ -498,6 +500,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
       {showCall && (() => { const c = callQueue[0]; return (
         <IncomingCall key={c.id} order={c} index={1} total={callQueue.length} client={custName(c) || c.fromName || 'Заказчик'} time={fmtCreated(c.createdAt)} onAccept={() => focusCall(c.id)} />
       ) })()}
+      {frOpen && <FreeReturnSheet orgId={user.orgId} uid={user.id} date={workDate} who={user.name} onClose={() => setFrOpen(false)} onDone={load} />}
       {toast && <div style={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', background: '#211f1c', color: '#fff', padding: '10px 22px', borderRadius: 10, fontSize: 14, fontWeight: 500, zIndex: 9999, whiteSpace: 'nowrap' }}>{toast}</div>}
       {addCatalogFor && <StoreCatalog orgId={user.orgId} onPick={items => addToOrder(addCatalogFor, items)} onClose={() => setAddCatalogFor(null)} />}
       {/* ИНКАССАЦИЯ Нипы → QR-счёт головного */}
@@ -803,6 +806,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
           <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
             <button onClick={() => { setShowDirect(v => !v); setShowStock(false) }} style={{ padding: '9px 16px', borderRadius: 8, border: showDirect ? '1.5px solid #e6e2dc' : 'none', background: showDirect ? '#fff' : PRIMARY, color: showDirect ? '#5f5952' : '#fff', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>{showDirect ? '× Отмена' : '＋ Прямой заказ на производство'}</button>
             <button onClick={() => { setShowStock(v => !v); setShowDirect(false) }} title="Выпустить комплектующие/изделия на склад Нипы (без покупателя и оплаты)" style={{ padding: '9px 16px', borderRadius: 8, border: showStock ? '1.5px solid #e6e2dc' : '1.5px solid #2e8a5e', background: showStock ? '#fff' : '#e8f5ee', color: showStock ? '#5f5952' : '#2e8a5e', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>{showStock ? '× Отмена' : '📦 Создать запасы на склад'}</button>
+            <button onClick={() => setFrOpen(true)} title="Клиент вернул товар: найти товар поиском, указать количество и счёт" style={{ padding: '9px 16px', borderRadius: 8, border: '1.5px solid #c0532a', background: '#fff', color: '#c0532a', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>↩ Возврат без чека</button>
           </div>
           {editOrder && <ProductionWorkbench key={editOrder.id} order={editOrder} editOnly uid={user.id} hqOrgId={hqId} contragents={cags} products={products} specProjects={specProjects} onCancel={() => setEditOrder(null)} onDone={() => { setEditOrder(null); load(); loadSpec() }} showMsg={showMsg} />}
           {showDirect && <ProductionWorkbench order={null} uid={user.id} hqOrgId={hqId} workDate={wd()} contragents={cags} products={products} specProjects={specProjects} onDone={() => { setShowDirect(false); load(); loadSpec() }} showMsg={showMsg} />}

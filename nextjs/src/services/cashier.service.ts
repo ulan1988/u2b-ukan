@@ -992,7 +992,7 @@ export async function freeReturn(orgId: string, i: {
 
   const refsRepo = await import('../repositories/refs.repo')
   const wh = await refsRepo.centralWarehouse(orgId)
-  if (!wh) return { ok: false as const, error: 'Склад магазина не найден' }
+  if (!wh) return { ok: false as const, error: 'Склад организации не найден' }
   const note = String(i.comment || '').trim()
   const comment = `${FREE_RET}${i.seller ? ` · ${i.seller}` : ''}${note ? ` · ${note}` : ''}`
   const { createReturn } = await import('./document.service')
@@ -1010,6 +1010,20 @@ export async function freeReturn(orgId: string, i: {
     return { ok: false as const, error: 'Не удалось провести выплату, возврат отменён' }
   }
   return { ok: true as const, id: ret.id, number: ret.number, returned: R, refund: paid, toDebt, by: actor?.name || '' }
+}
+
+// Последняя цена продажи товара у этой орг — подсказка цены возврата там, где возвращают по цене ПРОДАЖИ
+// (Нипа листогиб: клиенту отдают то, что он заплатил; у изделия цена за см, w — его ширина в той продаже).
+export async function lastSalePrices(orgId: string) {
+  const { sqlClient } = await import('../lib/db')
+  const rows = await sqlClient`
+    select distinct on (dl.product_id) dl.product_id::text id, dl.price::float price, dl.width_cm::float w
+    from document_lines dl join documents d on d.id = dl.document_id
+    where d.org_id = ${orgId} and d.type = 'sale' and d.status <> 'cancelled' and dl.price > 0
+    order by dl.product_id, d.date desc, d.created_at desc` as unknown as Array<{ id: string; price: number; w: number | null }>
+  const map: Record<string, { price: number; w: number | null }> = {}
+  for (const r of rows) map[r.id] = { price: Number(r.price) || 0, w: r.w != null ? Number(r.w) : null }
+  return map
 }
 
 // Универсальные возвраты за день — для журнала «Чеки» кассы.

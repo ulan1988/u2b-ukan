@@ -161,6 +161,7 @@ export const otherIncomeSchema = z.object({
 // splits — сколько с какого счёта вернуть; остаток без выплаты уходит в счёт долга покупателя (contactId обязателен).
 export const freeReturnSchema = z.object({
   uid: z.string().uuid().optional(),
+  orgId: z.string().uuid().optional(),   // «Касса дня» головного: возврат в книге выбранного филиала
   contactId: z.string().uuid().optional(),
   items: z.array(z.object({
     productId: z.string().uuid().nullish(), name: z.string().min(1).max(300), qty: z.coerce.number().positive(),

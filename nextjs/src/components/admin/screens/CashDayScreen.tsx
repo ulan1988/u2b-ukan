@@ -11,6 +11,7 @@ import InvoiceForm from '@/components/admin/InvoiceForm'
 import { payDebt } from '@/lib/api/orders'
 import { cashDay, cashExpense, cashRemit, cashRemitUndo, cashMove, cashMoveUndo, cashReturnHQ, cashReturnUndo, cashTabelSet, cashTabelWage, cashPayZp, cashCloseShift, cashMonth, profitDay, profitPost, profitUnpost, bonusDay } from '@/lib/api/finmoney'
 import { fmtTime, fmtDMY } from '@/lib/adminFmt'
+import FreeReturnSheet from '@/components/FreeReturnSheet'
 
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const m = (n: any) => Math.round(Number(n) || 0).toLocaleString('ru-RU')
@@ -50,6 +51,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
   const [ym, setYm] = useState(() => todayStr().slice(0, 7))
   const [month, setMonth] = useState<any>(null)
   const toast = (t: string) => { setFlash(t); setTimeout(() => setFlash(''), 2200) }
+  const [frOpen, setFrOpen] = useState(false)   // «↩ Возврат без чека» — окно возврата (Нипа листогиб)
 
   const loadedKey = useRef('')
   const load = useCallback(async () => { const k = orgId + date; if (loadedKey.current !== k) setLoading(true); const d = await cashDay(orgId, date); loadedKey.current = k; setData(d); setWsel(Object.fromEntries(((d?.attendance || []) as string[]).map(id => [id, true]))); const defAcc = (d?.accounts || []).find((a: any) => a.name === 'Основная касса')?.id || (d?.accounts || [])[0]?.id || ''; setWageAcc(prev => prev || defAcc); setWpick(prev => Object.values(prev).some(Boolean) ? prev : (defAcc ? { [defAcc]: true } : {})); setLoading(false) }, [orgId, date])
@@ -216,6 +218,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
 
   return (
     <div className="anim-fade cd-root">
+      {frOpen && <FreeReturnSheet orgId={orgId} adminOrg date={date} who="Касса дня" onClose={() => setFrOpen(false)} onDone={load} />}
       {flash && <div style={{ position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)', background: COLORS.dark, color: '#fff', padding: '10px 22px', borderRadius: 10, fontSize: 14, zIndex: 9999 }}>{flash}</div>}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
@@ -525,6 +528,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, padding: '12px 16px 10px' }}>
             <span style={{ fontSize: 13, fontWeight: 800, color: COLORS.textSubtle, letterSpacing: '.04em' }}>🧾 ЧЕКИ ДНЯ</span>
             <span style={{ fontSize: 12.5, color: COLORS.textLight }}>{(data.cards || []).length} шт</span>
+            {data?.kind === 'producer_seller' && <button onClick={() => setFrOpen(true)} title="Клиент вернул товар: найти товар поиском, указать количество и счёт — товар встанет на склад, деньги уйдут со счёта" style={{ border: `1.5px solid ${COLORS.primary}`, background: '#fff', color: COLORS.primaryDark, borderRadius: 7, padding: '4px 11px', cursor: 'pointer', fontSize: 12.5, fontWeight: 800, fontFamily: 'inherit' }}>↩ Возврат без чека</button>}
             {Number(data.otherIncome?.total) > 0 && <span title="операции «Прочий доход», внесённые за день" style={{ fontSize: 12.5, fontWeight: 800, color: '#7a3aaa', marginLeft: 'auto' }}>+ внесено прочим доходом {m(data.otherIncome.total)} ₸</span>}
             <b style={{ marginLeft: Number(data.otherIncome?.total) > 0 ? 10 : 'auto', fontSize: 15 }}>{m(inc.total)} ₸</b>
             <span style={{ fontSize: 12.5, color: COLORS.textLight, width: 108, textAlign: 'right' }}>

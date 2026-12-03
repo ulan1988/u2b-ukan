@@ -223,15 +223,19 @@ export async function otherIncomeDay(date: string, uid?: string) {
 }
 
 // «↩ Возврат без чека» (касса магазина): товары из каталога → возвратная накладная на склад, деньги со счетов.
-export async function freeReturn(body: { uid?: string; contactId?: string; items: { productId?: string | null; name: string; qty: number; unit?: string; price?: number; widthCm?: number }[]; splits?: { accountId: string; amount: number }[]; date?: string; seller?: string; comment?: string; clientKey?: string }) {
+export async function freeReturn(body: { uid?: string; orgId?: string; contactId?: string; items: { productId?: string | null; name: string; qty: number; unit?: string; price?: number; widthCm?: number }[]; splits?: { accountId: string; amount: number }[]; date?: string; seller?: string; comment?: string; clientKey?: string }) {
   const r = await post('/api/branch/free-return', body)
   return { ok: r.ok && r.data?.ok !== false, error: (r.data?.error || r.error) as string | undefined, number: r.data?.number as string | undefined,
     returned: Number(r.data?.returned) || 0, refund: Number(r.data?.refund) || 0, toDebt: Number(r.data?.toDebt) || 0, repeated: !!r.data?.repeated }
 }
-export async function freeReturnsDay(date: string, uid?: string) {
-  return getObj(`/api/branch/free-return?date=${date}${uid ? `&uid=${uid}` : ''}`, { rows: [], total: 0 } as any)
+export async function freeReturnsDay(date: string, uid?: string, orgId?: string) {
+  return getObj(`/api/branch/free-return?date=${date}${uid ? `&uid=${uid}` : ''}${orgId ? `&orgId=${orgId}` : ''}`, { rows: [], total: 0 } as any)
 }
-export async function cancelFreeReturn(id: string, uid?: string) {
-  const r = await send(`/api/branch/free-return?id=${id}${uid ? `&uid=${uid}` : ''}`, 'DELETE')
+// Последняя цена продажи товара у этой орг (подсказка цены возврата): { [productId]: { price, w } }.
+export async function freeReturnPrices(uid?: string, orgId?: string) {
+  return getObj(`/api/branch/free-return?prices=1${uid ? `&uid=${uid}` : ''}${orgId ? `&orgId=${orgId}` : ''}`, {} as any)
+}
+export async function cancelFreeReturn(id: string, uid?: string, orgId?: string) {
+  const r = await send(`/api/branch/free-return?id=${id}${uid ? `&uid=${uid}` : ''}${orgId ? `&orgId=${orgId}` : ''}`, 'DELETE')
   return { ok: r.ok && r.data?.ok !== false, error: (r.data?.error || r.error) as string | undefined }
 }
