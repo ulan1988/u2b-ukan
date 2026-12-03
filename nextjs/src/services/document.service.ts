@@ -741,7 +741,7 @@ export async function createReturn(input: CreateSaleInput & { sourceOrderId?: st
   // Номер возврата = <ВП|ВС>-<порядковый>-<номер карточки/накладной-источника>.
   const prefix = kind === 'return_in' ? 'ВП' : 'ВС'
   const { sqlClient: sqlNum } = await import('../lib/db')
-  let number = docNumber(kind, count)
+  let number = docNumber(kind, count, date)   // номер — днём документа (возврат задним числом носит свой день)
   if (srcCard) {
     // порядковый возврат ПО ЭТОЙ карточке; при совпадении номера (параллельные возвраты) берём следующий
     const cnt = Number((await sqlNum`select count(*)::int c from documents where org_id=${input.orgId} and type=${kind} and source_order_id=${srcCard}` as unknown as Array<any>)[0]?.c) || 0
