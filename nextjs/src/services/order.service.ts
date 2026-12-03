@@ -1365,9 +1365,10 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   // СКОРОСТЬ: Neon отвечает ~0,3 с на запрос, поэтому все обращения идут ПАРАЛЛЕЛЬНО и только
   // по своей орг. Раньше доска звала listForLogist (он тянет ВСЕ орг и делает ~7 запросов
   // подряд) — экран собирался 4–6 секунд и «тормозил» на живом обновлении.
-  const [rows, bdRows] = await Promise.all([
+  const [rows, bdRows, branchWork] = await Promise.all([
     repo.positionsForLogist([orgId], userId, all),
     repo.branchDoneForBoard(orgId),
+    repo.branchWorkForBoard(orgId),
   ])
   const byCard = new Map<string, any>()
   // Одна позиция — одна строка. Запросы пересекаются: карточка филиала (source='branch_done')
@@ -1527,11 +1528,24 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     }
     if (readySale.length) put('ready', o, readySale)
   }
+  // «ЗАКАЗЫ НА ЛИСТОГИБ · В РАБОТЕ» (слово владельца 03.12.2026): заявки из кабинета Нипы, которые ещё в работе у мастера.
+  // Раньше логист видел листогиб, только когда тот уже выполнил заказ («Заказ Нипа листогибу» — одни «Выполнено»).
+  // Только для чтения; этап мастера — в плашке.
+  const PHASE: Record<string, string> = { accepted: 'Принял', working: 'В работе', ready: 'Готов к доставке', sent: 'Отправлено' }
+  for (const o of branchWork as any[]) {
+    const items = (Array.isArray(o.items) ? o.items : []).filter((i: any) => Number(i.q) > 0)
+    if (!items.length) continue
+    cols.set('nipawork', { id: 'nipawork', name: 'Заказы на Листогиб · В работе' })
+    out.push({ id: slug(o.id + 'nipawork'), col: 'nipawork', code: o.id, k: 'sell', client: String(o.cag || o.from_name || '').trim(), who: o.org || '',
+      time: hhmm(o.cr), pay: '', note: noteOf(o), badge: PHASE[o.ph] || o.status, info: true, from: true,
+      items: items.map((i: any) => ({ p: i.p, n: i.n, q: Number(i.q), u: i.u && i.u !== 'шт' ? i.u : undefined })) })
+  }
+  const LANE = ['nipa', 'nipawork']
   const order = [
     { id: 'ask', name: 'На выяснение · без поставщика' },
-    ...Array.from(cols.values()).filter(c => c.id !== 'nipa')
+    ...Array.from(cols.values()).filter(c => !LANE.includes(c.id))
       .sort((a, b) => out.filter(x => x.col === b.id).length - out.filter(x => x.col === a.id).length),
-    ...(cols.has('nipa') ? [cols.get('nipa')] : []),
+    ...LANE.filter(id => cols.has(id)).map(id => cols.get(id)),
     { id: 'ready', name: 'Готов к отправке (закуп)', stage: true },
     { id: 'deliv', name: 'Продано / Доставлено', stage: true },
   ]

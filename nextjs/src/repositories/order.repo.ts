@@ -379,3 +379,18 @@ export async function accountingCardsOfDay(orgId: string, day: string, userId: s
     order by d.created_at` as unknown as Array<any>
   return { own, nipa }
 }
+
+// «ЗАКАЗЫ НА ЛИСТОГИБ · В РАБОТЕ» на доске логиста головного (слово владельца 03.12.2026): заявки из кабинета
+// филиала-производителя, которые ещё в работе у мастера — не проданы и не отправлены накладной. Только головному.
+export async function branchWorkForBoard(orgId: string) {
+  return await sqlClient`
+    select o.id, o.prod_phase ph, o.status, o.from_name, o.comment, (o.created_at at time zone 'UTC') cr, c.name cag, og.name org,
+      coalesce((select json_agg(json_build_object('p', p.id, 'n', coalesce(p.name1c, p.oral, '—'), 'q', p.qty, 'u', p.unit) order by p.id)
+        from order_positions p where p.card_id = o.id), '[]'::json) items
+    from orders o join organizations og on og.id = o.org_id and og.kind = 'producer_seller'
+    left join contragents c on c.id = o.contact_id
+    where (select kind from organizations where id = ${orgId}) = 'hq'
+      and o.is_cancelled = false and o.linked_doc_id is null and coalesce(o.source, '') <> 'cashier'
+      and o.status not in ('Отменён', 'Архив') and o.screen <> 'archive'
+    order by o.created_at desc limit 200` as unknown as Array<any>
+}

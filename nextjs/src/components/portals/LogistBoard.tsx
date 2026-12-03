@@ -28,6 +28,9 @@ type Card = { id: string; col: string; code: string; client: string; who: string
   k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; from?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
 type Col = { id: string; name: string; fold?: boolean; stage?: boolean }
 
+// ЦВЕТ ШАПКИ ПО ЭТАПУ (слово владельца 03.12.2026): один цвет от светлого к глубокому — чем ближе к деньгам, тем темнее.
+// s1 «Заказ …» (у поставщика, на выяснении, листогиб) → s2 «Готов к отправке» → s3 «Продано / Доставлено» → s4 «К учёту».
+const stageOf = (id: string) => (id === 'ready' ? 's2' : id === 'deliv' ? 's3' : id === 'acc' ? 's4' : 's1')
 const fact = (i: Item) => (i.got == null ? i.q : i.got)
 const lack = (i: Item) => Math.max(0, i.q - fact(i))
 const lackN = (c: Card) => c.items.filter(i => lack(i) > 0).length
@@ -347,13 +350,13 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
         {visible.map(col => {
           const list = shown.filter(c => c.col === col.id)
           if (fold[col.id]) return (
-            <div key={col.id} className="foldcol" title="Развернуть" onClick={() => setFold(f => ({ ...f, [col.id]: false }))}
+            <div key={col.id} className={'foldcol ' + stageOf(col.id)} title="Развернуть" onClick={() => setFold(f => ({ ...f, [col.id]: false }))}
               onDragOver={e => e.preventDefault()} onDrop={() => { if (drag) move(drag, col.id); setDrag('') }}>
               <span className="n">{list.length}</span><span className="v">{col.name}</span>
             </div>
           )
           return (
-            <section key={col.id} className="col"
+            <section key={col.id} className={'col ' + stageOf(col.id)}
               onDragOver={e => e.preventDefault()} onDrop={() => { if (drag && col.id !== 'acc') move(drag, col.id); setDrag('') }}>
               <div className="ch">
                 <div className="nm" title={col.name}>{col.name}</div>
@@ -539,6 +542,14 @@ const CSS = `
 .lb .foldcol{justify-content:flex-start}
 .lb .foldcol .v{padding:6px 0}
 .lb .cards{display:flex;flex-direction:column;gap:7px;padding:1px}
+.lb .col .ch{border-radius:8px;padding:8px 9px;margin-bottom:7px}
+.lb .s1 .ch,.lb .foldcol.s1{background:#dff3e6}
+.lb .s2 .ch,.lb .foldcol.s2{background:#9bd9b3}
+.lb .s3 .ch,.lb .foldcol.s3{background:#2f9e5f}
+.lb .s4 .ch,.lb .foldcol.s4{background:#14633a}
+.lb .s1 .ch .nm,.lb .foldcol.s1 .v{color:#17502d}
+.lb .s2 .ch .nm,.lb .foldcol.s2 .v{color:#0b3d20}
+.lb .s3 .ch .nm,.lb .foldcol.s3 .v,.lb .s4 .ch .nm,.lb .foldcol.s4 .v{color:#fff}
 .lb .accday{display:flex;gap:5px;align-items:center;margin:0 0 7px;flex-wrap:wrap}
 .lb .accday button{border:none;background:#e4e6ea;color:var(--muted);border-radius:6px;padding:6px 9px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
 .lb .accday button.on{background:var(--head);color:#fff}
