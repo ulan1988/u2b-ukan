@@ -510,6 +510,46 @@ export async function cashReport(orgId: string, from: string, to: string) {
   for (const r of [...payMoves, ...finMoves]) { (movByDay[r.day] = movByDay[r.day] || {})[r.acc] = (movByDay[r.day][r.acc] || 0) + num(r.net) }
   const movDays = Object.keys(movByDay).sort()
 
+  // ── ФОРМУЛА EXCEL «МЕСЯЦ» (Нипа листогиб, слово владельца 03.12.2026: «отчёт касса-месяц должен работать по формуле
+  // этого Excel»). Шаблон Даурена: ОТПУСК = продажа + долг − возврат · ПРАВ/ЛОЖЬ: касса − возврат деньгами + долг = отпуск ·
+  // ДЕНЕЖНАЯ ЧАСТЬ по счёту = оплата долга + касса − ЗП − расходы − возврат − приход (оплата поставщику) · ИТОГ = сумма счетов.
+  // Расхождение появилось 08.10.2026 (коммит 23a4fb6): «продажу» заменили на СЕБЕСТОИМОСТЬ (отпуск = себест + долг − возврат),
+  // оплату старого долга слили с кассой дня (долг дня уходил в минус), а деньги от головного показывали как выручку.
+  // ПРОДАЖА — оплачено по накладным В ДЕНЬ продажи; ДОЛГ — неоплаченный в тот же день остаток этих накладных;
+  // КАССА — платежи по накладным дня на свой счёт; ОПЛАТА ДОЛГА — платежи по накладным ПРОШЛЫХ дней (отдельной колонкой).
+  const xlByDay: Record<string, any> = {}
+  const xlOf = (day: string) => (xlByDay[day] = xlByDay[day] || { sale: 0, debt: 0, kassa: {}, dp: {}, zp: {}, exp: {}, retm: {}, buy: {} })
+  if (orgKind === 'producer_seller') {
+    const docRows = await sqlClient`
+      select d.date::text as "day", coalesce(sum(least(ps.same, d.total)),0)::float sale, coalesce(sum(greatest(d.total - ps.same, 0)),0)::float debt
+      from orders o
+      join documents d on d.id=o.linked_doc_id and d.status<>'cancelled' and d.type='sale' and d.date between ${from} and ${to}
+      left join lateral (select coalesce(sum(p.amount),0) same from payments p where p.document_id=d.id and p.direction='in' and p.date=d.date) ps on true
+      where o.org_id=${orgId} and o.is_cancelled=false group by d.date
+    ` as unknown as Array<any>
+    const payRows = await sqlClient`
+      select p.date::text as "day", p.cash_account_id::text acc,
+        coalesce(sum(case when p.direction='in' and d.type='sale' and p.date = d.date
+          and exists (select 1 from orders o where o.linked_doc_id=d.id and o.org_id=p.org_id and o.is_cancelled=false) then p.amount else 0 end),0)::float kassa,
+        coalesce(sum(case when p.direction='in' and d.type='sale' and p.date <> d.date then p.amount else 0 end),0)::float dp,
+        coalesce(sum(case when p.direction='out' and (d.type='return_in' or p.comment like 'Возврат %') and coalesce(p.comment,'') not like 'Возврат от%' then p.amount else 0 end),0)::float retm,
+        coalesce(sum(case when p.direction='out' and d.type='purchase' then p.amount else 0 end),0)::float buy
+      from payments p left join documents d on d.id=p.document_id and d.status<>'cancelled'
+      where p.org_id=${orgId} and p.cash_account_id is not null and p.date between ${from} and ${to} group by 1, 2
+    ` as unknown as Array<any>
+    const finAccRows = await sqlClient`
+      select r.date::text as "day", a.account_id::text acc,
+        coalesce(sum(case when r.article='ЗП' and a.amount<0 then -a.amount else 0 end),0)::float zp,
+        coalesce(sum(case when r.article<>'ЗП' and a.amount<0 then -a.amount else 0 end),0)::float exp
+      from fin_rows r join fin_row_amounts a on a.row_id=r.id
+      where r.org_id=${orgId} and r.type<>'mv' and r.date between ${from} and ${to} group by 1, 2
+    ` as unknown as Array<any>
+    for (const d of docRows) { const x = xlOf(d.day); x.sale = num(d.sale); x.debt = num(d.debt); ensure(d.day) }
+    for (const p of payRows) { const x = xlOf(p.day); for (const k of ['kassa', 'dp', 'retm', 'buy']) if (num(p[k])) x[k][p.acc] = (x[k][p.acc] || 0) + num(p[k]); if (num(p.kassa) || num(p.dp) || num(p.retm) || num(p.buy)) ensure(p.day) }
+    for (const f of finAccRows) { const x = xlOf(f.day); for (const k of ['zp', 'exp']) if (num(f[k])) x[k][f.acc] = (x[k][f.acc] || 0) + num(f[k]) }
+  }
+  const sumObj = (o: Record<string, number>) => Object.values(o || {}).reduce((s, v) => s + (Number(v) || 0), 0)
+
   const days = Object.values(byDay).map((r: any) => {
     const paid = r.cash + r.kaspi + r.qr                 // КАССА = весь приход по счетам за день (чеки + погашения + прочий доход)
     const paidDoc = num(r.paidDoc)                       // из них по чекам — от этого считается долг
@@ -534,6 +574,17 @@ export async function cashReport(orgId: string, from: string, to: string) {
     const bal: Record<string, number> = { ...opening }
     for (const md of movDays) { if (md <= r.day) { const mm = movByDay[md]; for (const acc in mm) bal[acc] = (bal[acc] || 0) + mm[acc] } }
     const balTotal = accounts.reduce((s: number, a: any) => s + (bal[a.id] || 0), 0)
+    if (orgKind === 'producer_seller') {
+      const x = xlOf(r.day)
+      const kassaT = sumObj(x.kassa), dpT = sumObj(x.dp), retM = sumObj(x.retm), zpT = sumObj(x.zp), expT = sumObj(x.exp), buyT = sumObj(x.buy)
+      const xOtp = x.sale + x.debt - ret                 // G = D + F − E
+      const money: Record<string, number> = {}
+      for (const a of accounts) money[a.id] = (x.dp[a.id] || 0) + (x.kassa[a.id] || 0) - (x.zp[a.id] || 0) - (x.exp[a.id] || 0) - (x.retm[a.id] || 0) - (x.buy[a.id] || 0)
+      const itog = accounts.reduce((s: number, a: any) => s + money[a.id], 0)
+      const diff = (kassaT - retM + x.debt) - xOtp       // H: касса − возврат деньгами + долг = отпуск
+      const xl = { sale: x.sale, debt: x.debt, otpusk: xOtp, kassa: x.kassa, kassaT, dp: x.dp, dpT, zp: x.zp, zpT, exp: x.exp, expT, retm: x.retm, retM, buy: x.buy, buyT, money, itog, diff, ok: Math.abs(diff) < 1 }
+      return { ...r, salary, paid, paidDoc, ret, cost, otpusk: xOtp, margin, split60, split40, zpPlus40, bal, balTotal, debt: x.debt, expense: salary + r.current, ok: xl.ok, xl }
+    }
     return { ...r, salary, paid, paidDoc, ret, cost, otpusk, margin, split60, split40, zpPlus40, bal, balTotal, debt, expense: salary + r.current, ok: Math.abs((paidDoc + debt) - r.sold) < 1 }
   }).sort((a: any, b: any) => a.day.localeCompare(b.day))
 
@@ -546,7 +597,16 @@ export async function cashReport(orgId: string, from: string, to: string) {
   const endBal: Record<string, number> = { ...opening }
   for (const md in movByDay) for (const acc in movByDay[md]) endBal[acc] = (endBal[acc] || 0) + movByDay[md][acc]
   const endBalTotal = accounts.reduce((s: number, a: any) => s + (endBal[a.id] || 0), 0)
-  return { from, to, kind: orgKind, days, totals, accounts, opening, endBal, endBalTotal, ok: days.every((d: any) => d.ok) }
+  // Итоги по формуле Excel (только у листогиба): суммы колонок и денежная часть по счетам.
+  let xlTotals: any = null
+  if (orgKind === 'producer_seller') {
+    const addObj = (t: Record<string, number>, o: Record<string, number>) => { for (const k in (o || {})) t[k] = (t[k] || 0) + (Number(o[k]) || 0); return t }
+    xlTotals = days.reduce((t: any, d: any) => { const x = d.xl; if (!x) return t
+      t.sale += x.sale; t.debt += x.debt; t.otpusk += x.otpusk; t.kassaT += x.kassaT; t.dpT += x.dpT; t.zpT += x.zpT; t.expT += x.expT; t.retM += x.retM; t.buyT += x.buyT; t.itog += x.itog
+      addObj(t.kassa, x.kassa); addObj(t.dp, x.dp); addObj(t.money, x.money); return t
+    }, { sale: 0, debt: 0, otpusk: 0, kassaT: 0, dpT: 0, zpT: 0, expT: 0, retM: 0, buyT: 0, itog: 0, kassa: {}, dp: {}, money: {} })
+  }
+  return { from, to, kind: orgKind, days, totals, xlTotals, accounts, opening, endBal, endBalTotal, ok: days.every((d: any) => d.ok) }
 }
 
 // ─── Свод счетов (для головного): балансы головного + филиалов + общий итог ─────────

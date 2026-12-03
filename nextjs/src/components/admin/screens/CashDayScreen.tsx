@@ -263,63 +263,99 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
         // ТОВАРНАЯ ЧАСТЬ (Продажа/Возврат/Долг/Отпуск/прав-ложь) · КАССА (QR/Каспи/Нал/Банк) ·
         // МАРЖА · ЗАРПЛАТА · Расход · ДЕНЕЖНАЯ ЧАСТЬ (остатки счетов + ИТОГ).
         if (month.kind === 'producer_seller') {
-          // У листогиба процентов (60/40, ЗП+40) НЕТ — только маржа, ЗП и расходы.
-          const nCols = 1 + 5 + 3 + 1 + 1 + 1 + accts.length + 1
+          // ПО ФОРМУЛЕ EXCEL «МЕСЯЦ» (слово владельца 03.12.2026). Колонки и порядок — как в файле Даурена:
+          // ТОВАРНАЯ ЧАСТЬ (продажа · возврат · долг · отпуск · прав/ложь) · ОПЛАТА ДОЛГА · ЗП · РАСХОДЫ · КАССА по счетам ·
+          // ВОЗВРАТ деньгами · ДЕНЕЖНАЯ ЧАСТЬ по счетам + ИТОГ. Справа, отдельно от формулы — себестоимость/маржа и остаток счетов.
+          const xt = month.xlTotals || { sale: 0, debt: 0, otpusk: 0, kassaT: 0, dpT: 0, zpT: 0, expT: 0, retM: 0, buyT: 0, itog: 0, kassa: {}, dp: {}, money: {} }
+          const hasBuy = Number(xt.buyT) > 0
+          const accName = (id: string) => (accts.find((a: any) => a.id === id) || {}).name || ''
+          // подпись «с какого счёта» под суммой (в Excel это соседняя колонка «счёт»)
+          const accs = (o: any) => Object.keys(o || {}).filter(k => Number(o[k])).map(accName).join(', ')
+          const sub: React.CSSProperties = { fontSize: 10.5, color: COLORS.textLight, fontWeight: 400 }
+          const sep: React.CSSProperties = { borderLeft: `2px solid ${COLORS.border}` }
+          const nCols = 1 + 5 + 1 + 1 + 1 + (hasBuy ? 1 : 0) + accts.length + 1 + accts.length + 1 + 2 + accts.length + 1
+          const neg = (v: number) => (v < 0 ? COLORS.primaryDark : COLORS.text)
           return <div style={{ ...card, padding: 0, overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1180 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1500 }}>
               <thead>
                 <tr>
                   <th style={{ ...grp, textAlign: 'left', background: 'transparent' }}></th>
                   <th style={grp} colSpan={5}>ТОВАРНАЯ ЧАСТЬ</th>
-                  <th style={grp} colSpan={3}>КАССА</th>
-                  <th style={grp}>МАРЖА</th>
-                  <th style={grp}>ЗАРПЛАТА</th>
-                  <th style={grp}></th>
-                  {accts.length > 0 && <th style={grp} colSpan={accts.length + 1}>ДЕНЕЖНАЯ ЧАСТЬ</th>}
+                  <th style={{ ...grp, ...sep }}>ОПЛАТА ДОЛГА</th>
+                  <th style={{ ...grp, ...sep }}>ЗП</th>
+                  <th style={grp}>РАСХОДЫ</th>
+                  {hasBuy && <th style={grp}>ПРИХОД</th>}
+                  <th style={{ ...grp, ...sep }} colSpan={accts.length || 1}>КАССА</th>
+                  <th style={grp}>ВОЗВРАТ</th>
+                  <th style={{ ...grp, ...sep }} colSpan={accts.length + 1}>ДЕНЕЖНАЯ ЧАСТЬ</th>
+                  <th style={{ ...grp, ...sep, color: COLORS.textLight }} colSpan={2}>МАРЖА · не из Excel</th>
+                  <th style={{ ...grp, ...sep, color: COLORS.textLight }} colSpan={accts.length + 1}>ОСТАТОК СЧЕТОВ · не из Excel</th>
                 </tr>
                 <tr>
                   <th style={{ ...th, textAlign: 'left' }}>Дата</th>
-                  <th style={th}>Себест.</th><th style={th}>Возврат</th><th style={th}>Долг</th><th style={th}>Отпуск</th><th style={{ ...th, textAlign: 'center' }}>прав/ложь</th>
-                  <th style={th}>QR</th><th style={th}>Каспи</th><th style={th}>Нал</th>
-                  <th style={th}>100%</th><th style={th}>ЗП</th>
-                  <th style={th}>Расход</th>
-                  {accts.map((a: any) => <th key={a.id} style={th} title={a.name}>{a.name}</th>)}
-                  {accts.length > 0 && <th style={th}>ИТОГ</th>}
+                  <th style={th}>Продажа</th><th style={th}>Возврат</th><th style={th}>Долг</th><th style={th}>Отпуск</th><th style={{ ...th, textAlign: 'center' }}>прав/ложь</th>
+                  <th style={{ ...th, ...sep }}>сумма</th>
+                  <th style={{ ...th, ...sep }}>ЗП</th>
+                  <th style={th}>сумма</th>
+                  {hasBuy && <th style={th} title="оплата поставщику из кассы — вычитается">сумма</th>}
+                  {accts.map((a: any, i: number) => <th key={a.id} style={{ ...th, ...(i === 0 ? sep : {}) }} title={a.name}>{a.name}</th>)}
+                  <th style={th} title="возврат покупателю деньгами">деньгами</th>
+                  {accts.map((a: any, i: number) => <th key={a.id} style={{ ...th, ...(i === 0 ? sep : {}) }} title={a.name}>{a.name}</th>)}
+                  <th style={th}>ИТОГ</th>
+                  <th style={{ ...th, ...sep }}>Себест.</th><th style={th}>100%</th>
+                  {accts.map((a: any, i: number) => <th key={a.id} style={{ ...th, ...(i === 0 ? sep : {}) }} title={a.name}>{a.name}</th>)}
+                  <th style={th}>Всего</th>
                 </tr>
               </thead>
               <tbody>
-                {(month.days || []).map((d: any) => <tr key={d.day} style={{ borderBottom: `1px solid ${COLORS.borderLight}` }}>
+                {(month.days || []).map((d: any) => { const x = d.xl || {}; return <tr key={d.day} style={{ borderBottom: `1px solid ${COLORS.borderLight}`, background: x.ok === false ? '#fdf1ef' : undefined }}>
                   <td style={{ ...cell, textAlign: 'left', fontWeight: 600 }}>{d.day.slice(8)}.{d.day.slice(5, 7)}</td>
-                  <td style={{ ...cell, fontWeight: 700 }}>{m(d.cost)}</td>
+                  <td style={{ ...cell, fontWeight: 700 }}>{x.sale ? m(x.sale) : '—'}</td>
                   <td style={{ ...cell, color: d.ret ? COLORS.primaryDark : COLORS.textLight }}>{d.ret ? m(d.ret) : '—'}</td>
-                  <td style={{ ...cell, color: COLORS.primaryDark }}>{d.debt ? m(d.debt) : '—'}</td>
-                  <td style={{ ...cell, fontWeight: 700 }}>{m(d.otpusk)}</td>
-                  <td style={{ ...cell, textAlign: 'center' }}>{d.ok ? '✅' : '❌'}</td>
-                  <td style={cell}>{d.qr ? m(d.qr) : '—'}</td><td style={cell}>{d.kaspi ? m(d.kaspi) : '—'}</td><td style={cell}>{d.cash ? m(d.cash) : '—'}</td>
-                  <td style={{ ...cell, fontWeight: 700, color: '#2e8a5e' }}>{d.margin ? m(d.margin) : '—'}</td>
-                  <td style={cell}>{d.salary ? m(d.salary) : '—'}</td>
-                  <td style={cell}>{d.current ? m(d.current) : '—'}</td>
-                  {accts.map((a: any) => <td key={a.id} style={{ ...cell, color: (d.bal?.[a.id] || 0) < 0 ? COLORS.primaryDark : COLORS.text }}>{m(d.bal?.[a.id] || 0)}</td>)}
-                  {accts.length > 0 && <td style={{ ...cell, fontWeight: 700 }}>{m(d.balTotal || 0)}</td>}
-                </tr>)}
+                  <td style={{ ...cell, color: COLORS.primaryDark }}>{x.debt ? m(x.debt) : '—'}</td>
+                  <td style={{ ...cell, fontWeight: 700 }}>{m(x.otpusk)}</td>
+                  <td style={{ ...cell, textAlign: 'center', fontWeight: 700, color: x.ok === false ? '#b03020' : '#2e8a5e' }} title="касса − возврат деньгами + долг = отпуск">{x.ok === false ? `ЛОЖЬ ${m(x.diff)}` : 'Правильно'}</td>
+                  <td style={{ ...cell, ...sep }}>{x.dpT ? <>{m(x.dpT)}<div style={sub}>{accs(x.dp)}</div></> : '—'}</td>
+                  <td style={{ ...cell, ...sep }}>{x.zpT ? <>{m(x.zpT)}<div style={sub}>{accs(x.zp)}</div></> : (d.salary ? <span style={dim} title="начислено по табелю, со счёта не списано">{m(d.salary)}</span> : '—')}</td>
+                  <td style={cell}>{x.expT ? <>{m(x.expT)}<div style={sub}>{accs(x.exp)}</div></> : '—'}</td>
+                  {hasBuy && <td style={cell}>{x.buyT ? <>{m(x.buyT)}<div style={sub}>{accs(x.buy)}</div></> : '—'}</td>}
+                  {accts.map((a: any, i: number) => <td key={a.id} style={{ ...cell, ...(i === 0 ? sep : {}) }}>{x.kassa?.[a.id] ? m(x.kassa[a.id]) : '—'}</td>)}
+                  <td style={{ ...cell, color: x.retM ? COLORS.primaryDark : COLORS.textLight }}>{x.retM ? <>{m(x.retM)}<div style={sub}>{accs(x.retm)}</div></> : '—'}</td>
+                  {accts.map((a: any, i: number) => <td key={a.id} style={{ ...cell, ...(i === 0 ? sep : {}), color: neg(x.money?.[a.id] || 0) }}>{x.money?.[a.id] ? m(x.money[a.id]) : '—'}</td>)}
+                  <td style={{ ...cell, fontWeight: 800, color: neg(x.itog || 0) }}>{m(x.itog || 0)}</td>
+                  <td style={{ ...cell, ...sep, ...dim }}>{m(d.cost)}</td>
+                  <td style={{ ...cell, color: (d.margin || 0) < 0 ? COLORS.primaryDark : '#2e8a5e' }}>{d.margin ? m(d.margin) : '—'}</td>
+                  {accts.map((a: any, i: number) => <td key={a.id} style={{ ...cell, ...(i === 0 ? sep : {}), ...dim, color: (d.bal?.[a.id] || 0) < 0 ? COLORS.primaryDark : COLORS.textLight }}>{m(d.bal?.[a.id] || 0)}</td>)}
+                  <td style={{ ...cell, ...dim }}>{m(d.balTotal || 0)}</td>
+                </tr> })}
                 {(month.days || []).length === 0 && <tr><td colSpan={nCols} style={{ ...cell, textAlign: 'center', color: COLORS.textMuted, padding: 24 }}>Продаж за месяц нет</td></tr>}
               </tbody>
               <tfoot><tr style={{ borderTop: `2px solid ${COLORS.border}`, background: COLORS.bgCard }}>
                 <td style={{ ...cell, textAlign: 'left', fontWeight: 800 }}>ИТОГО ({t.cnt || 0})</td>
-                <td style={{ ...cell, fontWeight: 800 }}>{m(t.cost)}</td>
+                <td style={{ ...cell, fontWeight: 800 }}>{m(xt.sale)}</td>
                 <td style={{ ...cell, fontWeight: 800, color: COLORS.primaryDark }}>{m(t.ret)}</td>
-                <td style={{ ...cell, fontWeight: 800, color: COLORS.primaryDark }}>{m(t.debt)}</td>
-                <td style={{ ...cell, fontWeight: 800 }}>{m(t.otpusk)}</td>
-                <td style={{ ...cell, textAlign: 'center' }}>{month.ok ? '✅' : '❌'}</td>
-                <td style={{ ...cell, fontWeight: 800 }}>{m(t.qr)}</td><td style={{ ...cell, fontWeight: 800 }}>{m(t.kaspi)}</td><td style={{ ...cell, fontWeight: 800 }}>{m(t.cash)}</td>
+                <td style={{ ...cell, fontWeight: 800, color: COLORS.primaryDark }}>{m(xt.debt)}</td>
+                <td style={{ ...cell, fontWeight: 800 }}>{m(xt.otpusk)}</td>
+                <td style={{ ...cell, textAlign: 'center', fontWeight: 800, color: month.ok ? '#2e8a5e' : '#b03020' }}>{month.ok ? 'Правильно' : 'ЛОЖЬ'}</td>
+                <td style={{ ...cell, ...sep, fontWeight: 800 }}>{m(xt.dpT)}</td>
+                <td style={{ ...cell, ...sep, fontWeight: 800 }}>{m(xt.zpT)}</td>
+                <td style={{ ...cell, fontWeight: 800 }}>{m(xt.expT)}</td>
+                {hasBuy && <td style={{ ...cell, fontWeight: 800 }}>{m(xt.buyT)}</td>}
+                {accts.map((a: any, i: number) => <td key={a.id} style={{ ...cell, ...(i === 0 ? sep : {}), fontWeight: 800 }}>{m(xt.kassa?.[a.id] || 0)}</td>)}
+                <td style={{ ...cell, fontWeight: 800, color: COLORS.primaryDark }}>{m(xt.retM)}</td>
+                {accts.map((a: any, i: number) => <td key={a.id} style={{ ...cell, ...(i === 0 ? sep : {}), fontWeight: 800, color: neg(xt.money?.[a.id] || 0) }}>{m(xt.money?.[a.id] || 0)}</td>)}
+                <td style={{ ...cell, fontWeight: 800, color: neg(xt.itog || 0) }}>{m(xt.itog)}</td>
+                <td style={{ ...cell, ...sep, fontWeight: 800 }}>{m(t.cost)}</td>
                 <td style={{ ...cell, fontWeight: 800, color: '#2e8a5e' }}>{m(t.margin)}</td>
-                <td style={{ ...cell, fontWeight: 800 }}>{m(t.salary)}</td>
-                <td style={{ ...cell, fontWeight: 800 }}>{m(t.current)}</td>
-                {accts.map((a: any) => <td key={a.id} style={{ ...cell, fontWeight: 800, color: (endBal[a.id] || 0) < 0 ? COLORS.primaryDark : COLORS.text }}>{m(endBal[a.id] || 0)}</td>)}
-                {accts.length > 0 && <td style={{ ...cell, fontWeight: 800 }}>{m(month.endBalTotal || 0)}</td>}
+                {accts.map((a: any, i: number) => <td key={a.id} style={{ ...cell, ...(i === 0 ? sep : {}), fontWeight: 800, color: (endBal[a.id] || 0) < 0 ? COLORS.primaryDark : COLORS.text }}>{m(endBal[a.id] || 0)}</td>)}
+                <td style={{ ...cell, fontWeight: 800 }}>{m(month.endBalTotal || 0)}</td>
               </tr></tfoot>
             </table>
-            {accts.length > 0 && <div style={{ padding: '8px 14px', fontSize: 12, color: COLORS.textLight, borderTop: `1px solid ${COLORS.borderLight}` }}>Старт остатков на 1-е число (из истории): {accts.map((a: any) => `${a.name} ${m((month.opening || {})[a.id] || 0)}`).join(' · ')} · Себест. = Σ(кол-во × приходная цена) · Отпуск = себест+долг−возврат · 100% = наценка сверху себестоимости (продано−возврат−себест + прочий доход), из неё 60% головному и 40% магазину · ЗП = оклад по табелю.</div>}
+            <div style={{ padding: '8px 14px', fontSize: 12, color: COLORS.textLight, borderTop: `1px solid ${COLORS.borderLight}`, lineHeight: 1.5 }}>
+              Формулы — как в Excel «месяц»: <b>Отпуск</b> = продажа + долг − возврат · <b>прав/ложь</b>: касса − возврат деньгами + долг = отпуск · <b>Денежная часть</b> по счёту = оплата долга + касса − ЗП − расходы − возврат{hasBuy ? ' − приход' : ''} · <b>ИТОГ</b> = сумма счетов.
+              Продажа — оплачено по накладным в день продажи; долг — неоплаченный в тот же день остаток; оплата долга — платежи по накладным прошлых дней. Инкассация и деньги от головного в формулу не входят — они видны в остатке счетов.
+              {accts.length > 0 && <> Старт остатков на 1-е число: {accts.map((a: any) => `${a.name} ${m((month.opening || {})[a.id] || 0)}`).join(' · ')}.</>}
+            </div>
           </div>
         }
         return <div style={{ ...card, padding: 0, overflowX: 'auto' }}>
