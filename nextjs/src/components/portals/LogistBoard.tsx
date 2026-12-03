@@ -393,7 +393,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                         </div>
                         <div className="c2">{(!c.info || c.bought || c.from) && <span className="pre">от </span>}{c.client}</div>
                         <div className="c3">
-                          <span>{c.items.length} поз.</span>
+                          <span className="pn">{c.items.length} поз.</span>
                           {c.badge && <span className={'tag ' + (c.badge === 'Выполнено' ? 'ok' : 'wait')}>{c.badge}</span>}
                           {c.wait && <span className="tag wait">ждёт админа</span>}
                           {miss.length > 0 && <span className="tag bad">недовоз {miss.length}</span>}
@@ -567,6 +567,7 @@ const CSS = `
 .lb .c2{font-weight:700;font-size:13.5px;margin-top:2px;line-height:1.25}
 .lb .c2 .pre{color:var(--faint);font-weight:600}
 .lb .c3{display:flex;align-items:center;gap:6px;margin-top:5px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.lb .c3 .pn{font-weight:800;font-size:13px;color:#0c447c;background:#e3effb;border-radius:6px;padding:1px 7px}
 .lb .tag{border-radius:4px;padding:1px 6px;font-size:11px;font-weight:700;background:var(--surface2);color:var(--muted)}
 .lb .tag.ok{background:var(--ok-soft);color:var(--ok)}
 .lb .tag.wait{background:var(--line2);color:var(--muted)}
