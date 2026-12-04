@@ -518,7 +518,7 @@ export async function cashReport(orgId: string, from: string, to: string) {
   // ПРОДАЖА — оплачено по накладным В ДЕНЬ продажи; ДОЛГ — неоплаченный в тот же день остаток этих накладных;
   // КАССА — платежи по накладным дня на свой счёт; ОПЛАТА ДОЛГА — платежи по накладным ПРОШЛЫХ дней (отдельной колонкой).
   const xlByDay: Record<string, any> = {}
-  const xlOf = (day: string) => (xlByDay[day] = xlByDay[day] || { sale: 0, debt: 0, kassa: {}, dp: {}, zp: {}, exp: {}, retm: {}, buy: {} })
+  const xlOf = (day: string) => (xlByDay[day] = xlByDay[day] || { sale: 0, debt: 0, kassa: {}, dp: {}, zp: {}, exp: {}, retm: {}, buy: {}, inc: {}, hqin: {} })
   if (orgKind === 'producer_seller') {
     const docRows = await sqlClient`
       select d.date::text as "day", coalesce(sum(least(ps.same, d.total)),0)::float sale, coalesce(sum(greatest(d.total - ps.same, 0)),0)::float debt
@@ -533,7 +533,11 @@ export async function cashReport(orgId: string, from: string, to: string) {
           and exists (select 1 from orders o where o.linked_doc_id=d.id and o.org_id=p.org_id and o.is_cancelled=false) then p.amount else 0 end),0)::float kassa,
         coalesce(sum(case when p.direction='in' and d.type='sale' and p.date <> d.date then p.amount else 0 end),0)::float dp,
         coalesce(sum(case when p.direction='out' and (d.type='return_in' or p.comment like 'Возврат %') and coalesce(p.comment,'') not like 'Возврат от%' then p.amount else 0 end),0)::float retm,
-        coalesce(sum(case when p.direction='out' and d.type='purchase' then p.amount else 0 end),0)::float buy
+        coalesce(sum(case when p.direction='out' and d.type='purchase' then p.amount else 0 end),0)::float buy,
+        -- СКОЛЬКО СДАНО ГОЛОВНОМУ (слово владельца 04.12.2026: «не могу найти, сколько инкассировал»): в формулу Excel
+        -- не входит, стоит рядом с денежной частью — заработано за день и сколько из этого ушло головному.
+        coalesce(sum(case when p.direction='out' and p.comment like 'Инкассация головному%' then p.amount else 0 end),0)::float inc,
+        coalesce(sum(case when p.direction='in' and p.comment like 'Возврат от головного%' then p.amount else 0 end),0)::float hqin
       from payments p left join documents d on d.id=p.document_id and d.status<>'cancelled'
       where p.org_id=${orgId} and p.cash_account_id is not null and p.date between ${from} and ${to} group by 1, 2
     ` as unknown as Array<any>
@@ -545,7 +549,7 @@ export async function cashReport(orgId: string, from: string, to: string) {
       where r.org_id=${orgId} and r.type<>'mv' and r.date between ${from} and ${to} group by 1, 2
     ` as unknown as Array<any>
     for (const d of docRows) { const x = xlOf(d.day); x.sale = num(d.sale); x.debt = num(d.debt); ensure(d.day) }
-    for (const p of payRows) { const x = xlOf(p.day); for (const k of ['kassa', 'dp', 'retm', 'buy']) if (num(p[k])) x[k][p.acc] = (x[k][p.acc] || 0) + num(p[k]); if (num(p.kassa) || num(p.dp) || num(p.retm) || num(p.buy)) ensure(p.day) }
+    for (const p of payRows) { const x = xlOf(p.day); for (const k of ['kassa', 'dp', 'retm', 'buy', 'inc', 'hqin']) if (num(p[k])) x[k][p.acc] = (x[k][p.acc] || 0) + num(p[k]); if (num(p.kassa) || num(p.dp) || num(p.retm) || num(p.buy) || num(p.inc) || num(p.hqin)) ensure(p.day) }
     for (const f of finAccRows) { const x = xlOf(f.day); for (const k of ['zp', 'exp']) if (num(f[k])) x[k][f.acc] = (x[k][f.acc] || 0) + num(f[k]) }
   }
   const sumObj = (o: Record<string, number>) => Object.values(o || {}).reduce((s, v) => s + (Number(v) || 0), 0)
@@ -582,7 +586,8 @@ export async function cashReport(orgId: string, from: string, to: string) {
       for (const a of accounts) money[a.id] = (x.dp[a.id] || 0) + (x.kassa[a.id] || 0) - (x.zp[a.id] || 0) - (x.exp[a.id] || 0) - (x.retm[a.id] || 0) - (x.buy[a.id] || 0)
       const itog = accounts.reduce((s: number, a: any) => s + money[a.id], 0)
       const diff = (kassaT - retM + x.debt) - xOtp       // H: касса − возврат деньгами + долг = отпуск
-      const xl = { sale: x.sale, debt: x.debt, otpusk: xOtp, kassa: x.kassa, kassaT, dp: x.dp, dpT, zp: x.zp, zpT, exp: x.exp, expT, retm: x.retm, retM, buy: x.buy, buyT, money, itog, diff, ok: Math.abs(diff) < 1 }
+      const incT = sumObj(x.inc), hqinT = sumObj(x.hqin)
+      const xl = { sale: x.sale, debt: x.debt, otpusk: xOtp, kassa: x.kassa, kassaT, dp: x.dp, dpT, zp: x.zp, zpT, exp: x.exp, expT, retm: x.retm, retM, buy: x.buy, buyT, money, itog, diff, ok: Math.abs(diff) < 1, inc: x.inc, incT, hqin: x.hqin, hqinT }
       return { ...r, salary, paid, paidDoc, ret, cost, otpusk: xOtp, margin, split60, split40, zpPlus40, bal, balTotal, debt: x.debt, expense: salary + r.current, ok: xl.ok, xl }
     }
     return { ...r, salary, paid, paidDoc, ret, cost, otpusk, margin, split60, split40, zpPlus40, bal, balTotal, debt, expense: salary + r.current, ok: Math.abs((paidDoc + debt) - r.sold) < 1 }
@@ -602,9 +607,9 @@ export async function cashReport(orgId: string, from: string, to: string) {
   if (orgKind === 'producer_seller') {
     const addObj = (t: Record<string, number>, o: Record<string, number>) => { for (const k in (o || {})) t[k] = (t[k] || 0) + (Number(o[k]) || 0); return t }
     xlTotals = days.reduce((t: any, d: any) => { const x = d.xl; if (!x) return t
-      t.sale += x.sale; t.debt += x.debt; t.otpusk += x.otpusk; t.kassaT += x.kassaT; t.dpT += x.dpT; t.zpT += x.zpT; t.expT += x.expT; t.retM += x.retM; t.buyT += x.buyT; t.itog += x.itog
+      t.sale += x.sale; t.debt += x.debt; t.otpusk += x.otpusk; t.kassaT += x.kassaT; t.dpT += x.dpT; t.zpT += x.zpT; t.expT += x.expT; t.retM += x.retM; t.buyT += x.buyT; t.itog += x.itog; t.incT += x.incT || 0; t.hqinT += x.hqinT || 0
       addObj(t.kassa, x.kassa); addObj(t.dp, x.dp); addObj(t.money, x.money); return t
-    }, { sale: 0, debt: 0, otpusk: 0, kassaT: 0, dpT: 0, zpT: 0, expT: 0, retM: 0, buyT: 0, itog: 0, kassa: {}, dp: {}, money: {} })
+    }, { sale: 0, debt: 0, otpusk: 0, kassaT: 0, dpT: 0, zpT: 0, expT: 0, retM: 0, buyT: 0, itog: 0, incT: 0, hqinT: 0, kassa: {}, dp: {}, money: {} })
   }
   return { from, to, kind: orgKind, days, totals, xlTotals, accounts, opening, endBal, endBalTotal, ok: days.every((d: any) => d.ok) }
 }
