@@ -247,6 +247,10 @@ export async function dispatchAction(id: string, action: string, actor: Session 
   if (action === 'sendAcc' || action === 'cancel') {
     try { const { releaseCard } = await import('./reserve.service'); await releaseCard(id) } catch {}
   }
+  // Отмена карточки филиала с пометкой «долг к головному»: её заявка «В ожидании» у головного уходит вместе с ней.
+  if (action === 'cancel') {
+    try { const { dropPendingHqOrder } = await import('./handover.service'); await dropPendingHqOrder(id, actor) } catch (e) { console.error('dropPendingHq', id, e) }
+  }
   // Отмена ЗАКУПА: товар не куплен — связанные продажи возвращаем в потребность автозакупа
   // (иначе они висят у логиста и в «Заказ на закуп» больше не попадают).
   if (action === 'cancel' && order.kind === 'purchase') {

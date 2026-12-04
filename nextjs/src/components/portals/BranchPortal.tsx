@@ -188,6 +188,13 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   // заказ ей: в «Заказы на производство», стол мастера и звонок он не попадает — только во вкладку «Исходящие».
   const isMyRequest = (o: any) => o.fromId === user.id && o.orgId !== user.orgId
   const isProd = (o: any) => !isMyRequest(o) && (o.positions || []).some((p: any) => Number(p.leg) === 1)
+  // ЗАКАЗ ГОЛОВНОГО (04.12.2026): карточка из книги головного, где мы — поставщик (прямой заказ ЗКП, закуп ЗП, заявка ПР).
+  // Она и так идёт через «Адал Строй 2», поэтому кнопки отправки видны БЕЗ пометки «долг к головному»: раньше мастер ставил
+  // пометку только ради кнопок, и она вставала на чужую карточку (ЗКП-0042-041226 — «Только филиал-производитель»).
+  const ofHead = (o: any) => !!o && !isMyRequest(o) && !!o.orgId && String(o.orgId) !== String(user.orgId || '')
+  const toHead = (o: any) => !!o?.pendingDebtHead || ofHead(o)
+  // «К Адал Строй 2» на заказе головного — только у закупа (проводит его приход); заявку-продажу головного везёт логист.
+  const canHq = (o: any) => !ofHead(o) || o.kind === 'purchase'
   const notClosed = (o: any) => !['bookkeeping', 'archive'].includes(o.screen)
   // Этап мастера живёт в prodPhase: '' → accepted (Принял) → working (В работе) → ready (Готов к доставке) → sent (Отправлено).
   const phase = (o: any) => o.prodPhase || ''
@@ -306,7 +313,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   async function sendCard(id: string, posIds?: string[], pickup?: boolean) {
     // Продать перед отправкой: карточку нельзя отправить логисту, пока не проведена продажа (чек).
     const ord = orders.find((x: any) => x.id === id)
-    if (ord && !(ord.prodPhase === 'sold' || ord.linkedDocId || ord.pendingDebtHead)) { showMsg('Сначала проведите продажу: касса или «Долг к головному»'); return }
+    if (ord && !(ord.prodPhase === 'sold' || ord.linkedDocId || toHead(ord))) { showMsg('Сначала проведите продажу: касса или «Долг к головному»'); return }
     try {
       const r = await sendOrder(id, posIds, pickup); if (!r.ok) { showMsg('⚠ ' + (r.error || 'Не удалось')); return }
       const done = pickup ? '✓ Забрано (самовывоз)' : '✓ Отправлено логисту'
@@ -319,13 +326,17 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   async function sendHq(id: string) {
     const ord = orders.find((x: any) => x.id === id)
     if (ord?.linkedDocId) { showMsg('По карточке уже проведена накладная'); return }
-    if (!confirm('Отправить к Адал Строй 2? Сразу проведутся накладные: расходная Нипы → приходная головного → расходная головного заказчику. Логист не участвует.')) return
+    // заказ самого головного (ЗКП/ЗП, мы — поставщик): проводится его приходная, заказчику дальше везёт логист
+    const hqCard = !!ord && String(ord.orgId || '') !== String(user.orgId || '')
+    if (!confirm(hqCard
+      ? 'Отдать заказ головному (Адал Строй 2)? Сразу проведутся приходная головного и наша расходная на него. Заказчику товар дальше везёт логист.'
+      : 'Отправить к Адал Строй 2? Сразу проведутся накладные: расходная Нипы → приходная головного → расходная головного заказчику. Логист не участвует.')) return
     try {
       const r: any = await sendToHq(id, wd())
       const err = r?.error || r?.data?.error
       if (err || r?.ok === false) { showMsg('⚠ ' + (err || 'Не удалось отправить')); return }
       setDrawerId(null); setSel({})
-      showMsg(`🏢 Отправлено в Адал Строй 2${r?.data?.docOut ? ' · ' + r.data.docOut : ''}`)
+      showMsg(`🏢 Отправлено в Адал Строй 2${r?.data?.docOut ? ' · ' + r.data.docOut : (r?.data?.docIn ? ' · приходная ' + r.data.docIn : '')}`)
       await load()
     } catch { showMsg('⚠ Ошибка сети') }
   }
@@ -688,11 +699,11 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
                   )}
                   {/* Отправка логисту — ТОЛЬКО для «Долг к головному» (карточка идёт к головному).
                       Внутренняя продажа (касса) и долг Нипы логисту не отправляются. */}
-                  {o.pendingDebtHead
+                  {toHead(o)
                     ? (() => { const partial = selIds.length > 0 && selIds.length < leg1.length; const ids = partial ? selIds : undefined; return (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         <button onClick={() => sendCard(o.id, ids)} style={{ width: '100%', border: 'none', background: PRIMARY, color: '#fff', borderRadius: 9, padding: '11px', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>{partial ? `🚚 Отправить головному: выбранные (${selIds.length}) →` : `🚚 Отправить головному (${leg1.length}) →`}</button>
-                        <button onClick={() => sendHq(o.id)} title="Без логиста: сразу проводятся расходная Нипы, приходная головного и расходная головного заказчику" style={{ width: '100%', border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 9, padding: '11px', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>🏢 Отправить к Адал Строй 2 →</button>
+                        {canHq(o) && <button onClick={() => sendHq(o.id)} title="Без логиста: сразу проводятся расходная Нипы, приходная головного и расходная головного заказчику" style={{ width: '100%', border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 9, padding: '11px', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>🏢 Отправить к Адал Строй 2 →</button>}
                         <button onClick={() => sendCard(o.id, ids, true)} title="Покупатель забрал сам — уходит в отчёт логиста со статусом «Забрано (Самовывоз)»" style={{ width: '100%', border: '1.5px solid #2a5aaa55', background: '#eef3fb', color: '#2a5aaa', borderRadius: 9, padding: '11px', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>🙋 Забрано (самовывоз){partial ? ` — ${selIds.length}` : ''}</button>
                       </div>
                     ) })()
@@ -857,9 +868,9 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
                       {g.next && <button onClick={() => act(o.id, g.next!.action, `✓ ${g.next!.label.replace(/^[▶✓]\s*/, '')}`)} style={{ marginLeft: 'auto', border: `1.5px solid ${g.color}55`, background: `${g.color}14`, color: g.color, borderRadius: 8, padding: '7px 13px', cursor: 'pointer', fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}>{g.next.label}</button>}
                       {/* «Отправить» логисту — ТОЛЬКО если карточка идёт к головному (Долг к головному).
                           Внутренняя продажа (оплачено касса) и долг самой Нипы логисту не отправляются. */}
-                      {o.pendingDebtHead && (isProd(o)
+                      {toHead(o) && (isProd(o)
                         ? <>
-                            <button onClick={() => sendHq(o.id)} title="Без логиста: цепочка накладных проводится сразу" style={{ border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 8, padding: '7px 13px', cursor: 'pointer', fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}>🏢 К Адал Строй 2</button>
+                            {canHq(o) && <button onClick={() => sendHq(o.id)} title="Без логиста: цепочка накладных проводится сразу" style={{ border: 'none', background: '#2e8a5e', color: '#fff', borderRadius: 8, padding: '7px 13px', cursor: 'pointer', fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}>🏢 К Адал Строй 2</button>}
                             <button onClick={() => sendCard(o.id)} style={{ border: 'none', background: PRIMARY, color: '#fff', borderRadius: 8, padding: '7px 13px', cursor: 'pointer', fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}>🚚 Логисту</button>
                           </>
                         : <span title="Все позиции уже переданы логисту" style={{ alignSelf: 'center', fontSize: 12.5, fontWeight: 700, color: '#2e8a5e', background: '#e8f5ee', borderRadius: 8, padding: '7px 11px' }}>✓ У логиста</span>)}

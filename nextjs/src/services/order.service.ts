@@ -655,7 +655,7 @@ export async function setPositions(cardId: string, posId: string | undefined, st
     // Стадии «К учёту» в нормальном потоке нет.
     let posted = !!(order && order.linkedDocId)
     if (order && !order.linkedDocId) {
-      if ((order as any).pendingDebtHead) {
+      if ((order as any).pendingDebtHead && order.kind !== 'purchase') {
         // «Долг к головному» был только помечен — теперь, на доставке, проводим ЦЕПОЧКУ
         // (расходная производителя → зеркало головного → продажа головного клиенту + долг)
         // с ФИНАЛЬНЫМИ кол-вами (правки логиста уже в позициях).
@@ -963,10 +963,17 @@ export async function updateCard(cardId: string, patch: any, actor?: Session | n
     // карточки Нипы). Сначала «Отменить продажу», потом долг к головному.
     if (patch.debtHead && !(old as any)?.pendingDebtHead && old?.linkedDocId)
       return { ok: false as const, error: 'Карточка уже проведена — сначала «Отменить продажу», затем ставьте «Долг к головному»' }
+    // На карточке ГОЛОВНОГО (его закуп у филиала) пометка лишняя: головной там и так покупатель (04.12.2026).
+    if (patch.debtHead && old && (old.kind === 'purchase' || (await refsRepo.orgById(old.orgId) as any)?.kind === 'hq'))
+      return { ok: false as const, error: 'Это заказ головного — он и так идёт через «Адал Строй 2». Нажмите «К Адал Строй 2» или «Логисту»' }
     set.pendingDebtHead = !!patch.debtHead; if (patch.debtHead) set.payment = 'Долг'
     if (patch.debtHead) {
       try { const { ensurePendingHqOrder } = await import('./handover.service'); await ensurePendingHqOrder(cardId, actor) }
       catch (e) { console.error('pendingHqOrder', cardId, e) }
+    } else {
+      // пометку сняли — заявка «В ожидании» у головного больше не нужна (пока под ней нет накладной)
+      try { const { dropPendingHqOrder } = await import('./handover.service'); await dropPendingHqOrder(cardId, actor, 'филиал снял «долг к головному»') }
+      catch (e) { console.error('dropPendingHq', cardId, e) }
     }
   }
   if (Object.keys(set).length) await repo.updateOrder(cardId, set)
@@ -1207,6 +1214,8 @@ export async function deleteOrder(cardId: string, actor?: Session | null) {
   const docRepo = await import('../repositories/document.repo')
   const docs = await docRepo.postedBySourceOrder(cardId)
   if (o.linkedDocId || docs.length) return { ok: false as const, error: 'По карточке есть проведённые накладные — сначала сторнируйте их' }
+  // заявка «В ожидании» у головного (долг к головному) уходит вместе с карточкой филиала
+  try { const { dropPendingHqOrder } = await import('./handover.service'); await dropPendingHqOrder(cardId, actor, 'карточка филиала удалена') } catch (e) { console.error('dropPendingHq', cardId, e) }
   await repo.deleteOrder(cardId)
   return { ok: true as const, id: cardId, by: actor?.name || 'Система' }
 }
@@ -1477,7 +1486,13 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
       // Невыполненное (ждёт, в работе) показываем всегда — незавершённую работу датой не прячем.
       if (o.source === 'branch_done' && o.status === 'Выполнено' && (dayOf(o.delivered) || dayOf(o.createdAt)) !== nowDay) continue
       cols.set('nipa', { id: 'nipa', name: 'Заказ Нипа листогибу', fold: true })
-      put('nipa', o, o.positions, { badge: o.status, info: true })
+      // ЗАКУП ГОЛОВНОГО У ЛИСТОГИБА, КОТОРЫЙ МАСТЕР ОТДАЛ ЛОГИСТУ, — РАБОЧАЯ КАРТОЧКА (04.12.2026). Раньше вся колонка была
+      // «только для чтения», и прямой заказ ЗКП с поставщиком «Нипа листогиб» после кнопки мастера «Логисту» вставал
+      // без «✓ Закуплено» — провести его было нечем (ЗКП-0042-041226). Пока товар у мастера (leg=1) — по-прежнему справка.
+      const atLogist = o.source !== 'branch_done' && o.kind === 'purchase' && o.screen === 'outgoing' && !o.linkedDocId
+        && open.length > 0 && open.every((p: any) => Number(p.leg) !== 1)
+      if (atLogist) put('nipa', o, open, { badge: 'у логиста' })
+      else put('nipa', o, o.positions, { badge: o.status, info: true })
       continue
     }
     // КОЛОНКА «Продано / Доставлено» ЖИВАЯ, ЗА СЕГОДНЯ (правило владельца 21.11.2026).

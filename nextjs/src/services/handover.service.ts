@@ -44,6 +44,8 @@ export async function ensureHqBranchOrder(
   // Пока под ней в «Документе движений» нет приходной и расходной — домино не упало, видно глазом.
   const pending = !hqIn && !hqOut
   if (existing) {
+    // заявку убирали (филиал отменял карточку или снимал пометку) — пометку вернули, возвращаем и её
+    if ((existing as any).isCancelled) await repo.updateOrder(String(existing.id), { isCancelled: false, status: 'В ожидании', cancelReason: '' } as any)
     await stampRoot(String(existing.id))
     const needFinalize = !(existing as any).linkedDocId && !!hqOut
     if (needFinalize) {
@@ -124,6 +126,8 @@ export async function sendToHq(cardId: string, actor?: Session | null, date?: st
   if (!order.contactId) return { ok: false as const, error: 'В карточке нет заказчика' }
 
   const org = await refsRepo.orgById(order.orgId)
+  // Карточка из книги ГОЛОВНОГО (прямой заказ ЗКП, закуп ЗП), где филиал — поставщик: своя ветка ниже.
+  if ((org as any)?.kind === 'hq') return handOverHqPurchase(order, actor, date)
   if ((org as any)?.kind !== 'producer_seller') return { ok: false as const, error: 'Только филиал-производитель' }
   const orgs = await refsRepo.listOrganizations()
   const hq = (orgs as any[]).find(o => o.kind === 'hq')
@@ -165,6 +169,59 @@ export async function sendToHq(cardId: string, actor?: Session | null, date?: st
   } catch { /* уведомление не должно ронять передачу */ }
 
   return { ok: true as const, mirrorId, docIn: hqIn?.number || null, docOut: hqOut?.number || null, date: date || today() }
+}
+
+// ЗАКАЗ ГОЛОВНОГО У ФИЛИАЛА: «К АДАЛ СТРОЙ 2» ПРОВОДИТ ЕГО ПРИХОД (правило владельца 04.12.2026: «оно должно уйти
+// к головному напрямую и потом к логисту»). Админ завёл прямой заказ с поставщиком «Нипа листогиб» — это карточка-ЗАКУП
+// в книге ГОЛОВНОГО (ЗКП-…), а не карточка филиала. Кнопка мастера отвечала «Только филиал-производитель», пометка «долг
+// к головному» вставала на чужую карточку, а на доске логиста карточка стояла только для чтения — заказ терялся
+// (ЗКП-0042-041226). Цепочка тут другая, чем у своей карточки филиала: головной и так покупатель, поэтому мастер
+// подтверждает, что отдал товар, — и это тот же шаг, что «✓ Закуплено» логиста: приходная головного от филиала
+// (у филиала зеркальная расходная, его долг перед ГО уменьшается), у прямого заказа рождается продажа ПРД, и уже её
+// везёт логист заказчику. Только когда ВСЕ позиции карточки — от одного филиала-производителя.
+async function handOverHqPurchase(order: any, actor?: Session | null, date?: string) {
+  const cardId = String(order.id)
+  if (order.kind !== 'purchase') return { ok: false as const, error: 'Это заявка головного — она и так идёт через «Адал Строй 2». Нажмите «Логисту»' }
+  const positions = (await repo.positionsByCard(cardId)) as any[]
+  if (!positions.length) return { ok: false as const, error: 'В карточке нет позиций' }
+  const supIds = Array.from(new Set(positions.map(p => String(p.supplierId || ''))))
+  if (supIds.length !== 1 || !supIds[0]) return { ok: false as const, error: 'В карточке товар разных поставщиков — отправьте её логисту' }
+  const [sup]: any[] = await refsRepo.contragentsByIds([supIds[0]])
+  const branch = sup?.orgRefId ? await refsRepo.orgById(String(sup.orgRefId)) : null
+  if ((branch as any)?.kind !== 'producer_seller') return { ok: false as const, error: 'Поставщик карточки — не филиал-производитель' }
+
+  // Пометка «долг к головному» на карточке самого головного лишняя (и на доставке увела бы проводку не туда).
+  await repo.updateOrder(cardId, { pendingDebtHead: false, ...(order.payment === 'Долг' ? { payment: '' } : {}), screen: 'outgoing', prodPhase: 'sent', block: '' } as any)
+  for (const p of positions) if (Number(p.leg) === 1) await repo.updatePosition(String(p.id), { leg: 2 } as any)
+  const { setPositions } = await import('./order.service')
+  await setPositions(cardId, undefined, 'Доставлено', actor, date)
+
+  const [after]: any[] = await repo.getOrder(cardId)
+  if (!after?.linkedDocId && !after?.posted1c)
+    return { ok: false as const, error: 'Приходную головного провести не удалось — карточка ушла логисту, проведёт он («Закуплено»)' }
+  const docRepo = await import('../repositories/document.repo')
+  const hqIn = await docRepo.docBySourceOrg(cardId, String(order.orgId), 'purchase')
+  const child = ((await repo.childrenOf(cardId)) as any[]).find(c => c.kind === 'sale')
+  await repo.insertHistory({
+    cardId, action: 'sendHq',
+    detail: `Передано в «${(await refsRepo.orgById(order.orgId) as any)?.name || 'головной'}» без логиста${hqIn ? ` · приходная ${(hqIn as any).number}` : ''}${child ? ` · заказчику везёт логист: ${child.id}` : ''}`,
+    userName: actor?.name || 'Система',
+  })
+  return { ok: true as const, mirrorId: child ? String(child.id) : '', docIn: (hqIn as any)?.number || null, docOut: null, date: date || today(), hqCard: true }
+}
+
+// ЗАЯВКА-ОСНОВАНИЕ У ГОЛОВНОГО НЕ ДОЛЖНА ПЕРЕЖИТЬ СВОЮ КАРТОЧКУ (правило 04.12.2026). Филиал пометил «долг к головному» —
+// у ГО встала заявка «В ожидании»; потом филиал карточку отменил или снял пометку, а заявка оставалась висеть у головного
+// и на доске логиста (ПР-0609-041226 от отменённой ЗК-238-041226). Убираем её, пока под ней нет накладной.
+export async function dropPendingHqOrder(cardId: string, actor?: Session | null, why = 'карточка филиала отменена'): Promise<number> {
+  let n = 0
+  for (const c of (await repo.childrenOf(cardId)) as any[]) {
+    if (c.source !== 'branch_done' || c.linkedDocId || c.isCancelled) continue
+    await repo.updateOrder(String(c.id), { isCancelled: true, status: 'Отменён', cancelReason: why } as any)
+    await repo.insertHistory({ cardId: String(c.id), action: 'cancel', detail: `Отменён: ${why} · ${cardId}`, userName: actor?.name || 'Система' })
+    n++
+  }
+  return n
 }
 
 // Строки в суточный отчёт логиста головного: «откуда (филиал) → кому (заказчик)»,

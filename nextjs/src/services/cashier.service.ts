@@ -112,6 +112,10 @@ export async function payCard(cardId: string, p: PayInput, actor?: Session | nul
   // «Долг к головному» (markOnly): только ПОМЕТИТЬ карточку — расходная (цепочка) проведётся
   // автоматически на ДОСТАВКЕ логистом, с финальными кол-вами (недовоз/брак попадут в документ).
   if (p.markOnly) {
+    // Карточка головного (его закуп у филиала) и так идёт через «Адал Строй 2»: пометка на ней лишняя
+    // и на доставке увела бы проводку закупа в цепочку продажи (ЗКП-0042-041226, 04.12.2026).
+    if (order.kind === 'purchase' || (await (await import('../repositories/refs.repo')).orgById(order.orgId) as any)?.kind === 'hq')
+      return { ok: false as const, error: 'Это заказ головного — он и так идёт через «Адал Строй 2». Нажмите «К Адал Строй 2» или «Логисту»' }
     await repo.updateOrder(cardId, { pendingDebtHead: true, payment: 'Долг' } as any)
     await repo.insertHistory({ cardId, action: 'debtHead', detail: 'Долг к головному — расходная проведётся на доставке логистом', userName: actor?.name || 'Система' })
     // Заявка сразу видна головному («Документ движений», 1-я полоса «В ожидании»).
