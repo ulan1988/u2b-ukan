@@ -1568,7 +1568,11 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     { id: 'ready', name: 'Готов к отправке (закуп)', stage: true },
     { id: 'deliv', name: 'Продано / Доставлено', stage: true },
   ]
-  return { cols: order, cards: out }
+  // Админская доска в «Режиме логиста» работает ОТ ИМЕНИ логиста (смена, остаток, правки): отдаём, у кого сколько позиций
+  // на доске, — первым встаёт тот, кто реально возит.
+  const byLogist: Record<string, number> = {}
+  if (all) for (const r of rows as any[]) if (r.p?.respUserId) byLogist[r.p.respUserId] = (byLogist[r.p.respUserId] || 0) + 1
+  return { cols: order, cards: out, ...(all ? { byLogist } : {}) }
 }
 
 // КОЛОНКА «К УЧЁТУ» НА ДОСКЕ ЛОГИСТА (правило владельца 02.12.2026). Последняя колонка, после «Продано / Доставлено»:

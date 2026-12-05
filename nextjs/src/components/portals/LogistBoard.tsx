@@ -10,6 +10,7 @@ import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { logistBoardData, logistBoardAll, logistAccounting, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, splitRest } from '@/lib/api/orders'
 import { fetchRefs } from '@/lib/api/refs'
+import { listUsers } from '@/lib/api/auth'
 import { matchWords } from '@/lib/search'
 import { useLiveData } from '@/lib/live'
 import LogistStock from './LogistStock'
@@ -110,10 +111,22 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const [ask, setAsk] = useState<null | { title: string; code: string; client: string; items: string[]; notes: string[]; yes: string; back?: boolean; run: () => void }>(null)
   const askAt = useRef(0)
   const openAsk = (a: NonNullable<typeof ask>) => { askAt.current = Date.now(); setAsk(a) }
-  const uid = viewAs ? user.id : undefined
+  // «РЕЖИМ ЛОГИСТА» В АДМИНКЕ — ПОЛНОЦЕННЫЙ (слово владельца 05.12.2026: «когда режим логиста включаешь в головном, он должен быть
+  // полноценным, а то включается только наполовину»). Раньше режим давал одни кнопки проводки, а меню кабинета логиста (Остаток,
+  // Смена, Правки, Новая заявка, старый кабинет) в админке не было. Теперь в этом режиме админ работает ОТ ИМЕНИ логиста: то же
+  // меню, те же вкладки, запись идёт логисту (uid), новая позиция закрепляется за ним. Логист — тот, у кого больше позиций на
+  // доске (если логистов несколько — выбор в шапке, запоминается на устройстве).
+  const [logists, setLogists] = useState<Array<{ id: string; name: string; slug: string }>>([])
+  const [byLogist, setByLogist] = useState<Record<string, number>>({})
+  const AS_KEY = 'u2b_lb_as_' + (adminOrgId || '')
+  const [asId, setAsId] = useState<string>(() => { try { return localStorage.getItem(AS_KEY) || '' } catch { return '' } })
+  const lgList = useMemo(() => [...logists].sort((a, b) => (byLogist[b.id] || 0) - (byLogist[a.id] || 0) || a.name.localeCompare(b.name)), [logists, byLogist])
+  const lg = admin && mode === 'logist' ? (lgList.find(l => l.id === asId) || lgList[0] || null) : null
+  const pickLogist = (id: string) => { setAsId(id); try { localStorage.setItem(AS_KEY, id) } catch {} }
+  const uid = viewAs ? user.id : lg?.id
   const say = (t: string) => { setMsg(t); setTimeout(() => setMsg(''), 4000) }
   const boardData = () => (admin ? logistBoardAll(adminOrgId) : logistBoardData(uid))
-  async function reload() { const b: any = await boardData(); setCols(b.cols || []); setCards(b.cards || []) }
+  async function reload() { const b: any = await boardData(); setCols(b.cols || []); setCards(b.cards || []); if (b.byLogist) setByLogist(b.byLogist) }
   // Все действия идут в ТЕ ЖЕ роуты, что у обычного кабинета логиста — своей логики тут нет.
   async function act(what: string, fn: () => Promise<any>) {
     if (busy) return
@@ -130,8 +143,9 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   useLiveData(() => {
     if (busyRef.current) return
     ;(async () => {
-      const [b, r]: any[] = await Promise.all([boardData(), firstRef.current ? fetchRefs() : Promise.resolve(null)])
-      setCols(b.cols || []); setCards(b.cards || [])
+      const [b, r, us]: any[] = await Promise.all([boardData(), firstRef.current ? fetchRefs() : Promise.resolve(null), admin && firstRef.current ? listUsers() : Promise.resolve(null)])
+      setCols(b.cols || []); setCards(b.cards || []); if (b.byLogist) setByLogist(b.byLogist)
+      if (us) setLogists((us as any[]).filter(u => u.role === 'logist' && u.orgId === adminOrgId && !u.archived && u.slug).map(u => ({ id: u.id, name: u.name, slug: u.slug })))
       if (firstRef.current) {
         setFold(Object.fromEntries((b.cols || []).filter((c: Col) => c.fold).map((c: Col) => [c.id, true])))
         setProds(((r?.products || []) as any[]).filter((p: any) => !p.archived).map((p: any) => ({ name: p.name, unit: p.unit || 'шт' })))
@@ -291,10 +305,31 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
       <header className="top">
         {admin ? (
           <>
-            <div className="who">Доска логиста<small>{busy ? 'сохраняю…' : ro ? 'просмотр · все логисты, ничего не проводится' : 'режим логиста · действия идут в базу'}</small></div>
-            <button className={'tb mode' + (mode === 'view' ? ' on' : '')} data-mode="view" onClick={() => { setMode('view'); setEd(''); setAdding(false) }}>👁 Режим просмотра</button>
+            <div className="who">Доска логиста<small>{busy ? 'сохраняю…' : ro ? 'просмотр · все логисты, ничего не проводится' : 'режим логиста' + (lg ? ' · от имени ' + lg.name : '') + ' · действия идут в базу'}</small></div>
+            <button className={'tb mode' + (mode === 'view' ? ' on' : '')} data-mode="view" onClick={() => { setMode('view'); setEd(''); setAdding(false); setMenu(false); if (tab === 'stock' || tab === 'shift') setTab('board') }}>👁 Режим просмотра</button>
             <button className={'tb mode' + (mode === 'logist' ? ' on' : '')} data-mode="logist" onClick={() => setMode('logist')}>🚚 Режим логиста</button>
             <button className={'tb mode' + (tab === 'history' ? ' on' : '')} data-tab="history" onClick={() => setTab(tab === 'history' ? 'board' : 'history')}>🕘 История</button>
+            {lg && (
+              <div className="menu">
+                <button className="tb" onClick={() => setMenu(!menu)}>☰ {tab === 'stock' ? 'Остаток' : tab === 'shift' ? 'Смена' : tab === 'history' ? 'История' : 'Доска'} · {lg.name}</button>
+                {menu && (
+                  <div className="drop" onClick={() => setMenu(false)}>
+                    <button className={tab === 'board' ? 'on' : ''} onClick={() => setTab('board')}>📋 Доска</button>
+                    <button className={tab === 'stock' ? 'on' : ''} onClick={() => setTab('stock')}>📦 Остаток склада</button>
+                    <button className={tab === 'shift' ? 'on' : ''} onClick={() => setTab('shift')}>📊 Смена · отчёт дня</button>
+                    <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>🕘 История карточек</button>
+                    <div className="sep" />
+                    <a href={`/rsp/${lg.slug}/old?tab=changes`} target="_blank" rel="noreferrer">⚡ Правки</a>
+                    <a href={`/rsp/${lg.slug}/old?tab=new`} target="_blank" rel="noreferrer">➕ Новая заявка</a>
+                    <a href={`/rsp/${lg.slug}/old`} target="_blank" rel="noreferrer">↩ Старый кабинет</a>
+                    {lgList.length > 1 && <>
+                      <div className="sep" />
+                      {lgList.map(l => <button key={l.id} className={l.id === lg.id ? 'on' : ''} onClick={() => pickLogist(l.id)}>🚚 {l.name}{byLogist[l.id] ? ' · ' + byLogist[l.id] + ' поз.' : ''}</button>)}
+                    </>}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         ) : <>
         <div className="who">Логист · {user.name}<small>{viewAs ? 'просмотр · ' : ''}{busy ? 'сохраняю…' : 'доска · действия идут в базу'}</small></div>
@@ -495,7 +530,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
 
   function addPos(c: Card, p: { name: string; unit: string }) {
     setQ(''); setSel(0)
-    act('позиция добавлена', () => addPosition(c.code, { name1c: p.name, oral: p.name, qty: 1, unit: p.unit || 'шт', respUserId: user.id }))
+    act('позиция добавлена', () => addPosition(c.code, { name1c: p.name, oral: p.name, qty: 1, unit: p.unit || 'шт', respUserId: lg?.id || user.id }))
   }
 }
 
