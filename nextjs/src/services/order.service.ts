@@ -449,11 +449,19 @@ async function withPositions(rows: any[]) {
   const docIds = rows.map(r => r.linkedDocId).filter(Boolean) as string[]
   const docNum: Record<string, string> = {}
   const paidByDoc: Record<string, number> = {}   // всего оплачено по чеку (продажа + погашения долга)
+  const paidAccs: Record<string, { account: string; amount: number }[]> = {}   // те же деньги по счетам
   if (docIds.length) {
     const dn = await sqlClient`select id, number from documents where id = any(${docIds})` as unknown as Array<any>
     for (const d of dn) docNum[d.id] = d.number
-    const pp = await sqlClient`select document_id did, coalesce(sum(amount),0)::float s from payments where direction='in' and document_id = any(${docIds}) group by document_id` as unknown as Array<any>
-    for (const r of pp) paidByDoc[r.did] = Number(r.s) || 0
+    // По счетам: журнал чеков показывает, КУДА легли деньги (слово владельца 05.12.2026), сумма — для остатка долга.
+    const pp = await sqlClient`select p.document_id did, coalesce(a.name, 'без счёта') account, coalesce(sum(p.amount),0)::float s
+      from payments p left join cash_accounts a on a.id = p.cash_account_id
+      where p.direction='in' and p.document_id = any(${docIds})
+      group by p.document_id, a.name, a.sort_order order by a.sort_order nulls last, a.name` as unknown as Array<any>
+    for (const r of pp) {
+      paidByDoc[r.did] = Math.round(((paidByDoc[r.did] || 0) + (Number(r.s) || 0)) * 100) / 100
+      if (Number(r.s) > 0) (paidAccs[r.did] = paidAccs[r.did] || []).push({ account: r.account, amount: Number(r.s) })
+    }
   }
   const cardIds = rows.map(r => r.id)
   const retSum: Record<string, number> = {}
@@ -559,6 +567,7 @@ async function withPositions(rows: any[]) {
     recipients: o.kind === 'purchase' ? (recByCard[o.id] || []) : [],
     docNumber: o.linkedDocId ? (docNum[o.linkedDocId] || '') : '',
     paidTotal: o.linkedDocId ? (paidByDoc[o.linkedDocId] || 0) : 0,   // всего оплачено (для остатка долга)
+    paidBy: o.linkedDocId ? (paidAccs[o.linkedDocId] || []) : [],     // на какие счета легли деньги чека
     returnedSum: retSum[o.id] || 0,
     returnedByPos: retByPos[o.id] || {},
     // Обмен: сумма ушедшего обменом (входит в returnedSum — вычитаем, чтобы не считать возвратом)

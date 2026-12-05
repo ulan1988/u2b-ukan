@@ -68,6 +68,8 @@ const cardTotal = (o: any) => Math.max(0, Math.round((cardSubtotal(o) - (Number(
 const checkDebt = (o: any) => Math.max(0, Math.round((cardTotal(o) - (Number(o.paidTotal) || 0)) * 100) / 100)
 // Подпись оплаты чека. «Долг»/«Частично» — снимок на момент пробития: если долг потом погасили, так и пишем,
 // иначе в журнале висит «Долг», хотя денег уже не должны (правило 25.11.2026).
+// Куда легли деньги чека: «Основная касса 100 000 · KASPI GOLD 290 000» (по платежам накладной, а не по снимку).
+const paidWhere = (o: any) => ((o.paidBy || []) as { account: string; amount: number }[]).map(x => `${x.account} ${money(x.amount)}`).join(' · ')
 const payLabel = (o: any) => { const p = o.payment || '—'; return /долг|частично/i.test(p) && (o.linkedDocId || o.docNumber) && checkDebt(o) <= 0 ? `${p} · погашен` : p }
 
 // Рабочие папки продавца — реальные категории базы (Водосток 87, Евро брус 72,
@@ -1502,6 +1504,8 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                         {Number(o.exchangeSum || 0) > 0 && <span style={{ fontSize: 10.5, fontWeight: 800, color: '#2f5aa8', background: '#e7eefb', borderRadius: 6, padding: '2px 6px' }}>обмен{o.exchangeDate ? ` ${String(o.exchangeDate).split('-').reverse().slice(0, 2).join('.')}` : ''}</span>}
                       </div>
                       <div style={{ fontSize: 12.5, color: '#5f5952', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.seller ? `👤 ${o.seller} · ` : ''}{o.toName || o.contactName || o.fromName || 'Розница'} · {payLabel(o)} · {(o.positions || []).length} поз.</div>
+                      {/* куда поступили деньги чека — видно снаружи, не открывая чек */}
+                      {(paidWhere(o) || checkDebt(o) > 0.5) && <div style={{ fontSize: 12, color: '#3f7a57', fontWeight: 700 }}>{paidWhere(o) ? `💰 ${paidWhere(o)}` : ''}{checkDebt(o) > 0.5 ? <span style={{ color: '#c0532a' }}>{paidWhere(o) ? ' · ' : ''}долг {money(checkDebt(o))}</span> : null}</div>}
                       {/* возвраты и обмены идут одними и теми же возвратными накладными —
                           в строке показываем их раздельно, иначе обмен читается как возврат денег */}
                       {retSum - Number(o.exchangeSum || 0) > 0.5 && <div style={{ fontSize: 11.5, color: '#c0532a', fontWeight: 700 }}>↩ возвращено {money(retSum - Number(o.exchangeSum || 0))} ₸</div>}
@@ -2193,7 +2197,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                 })}
               </div>
               <div style={{ padding: 14, borderTop: '1px solid #f1ede8', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <div style={{ display: 'flex', fontSize: 13, color: '#5f5952' }}><span>Оплата</span><span style={{ marginLeft: 'auto' }}>{[paidCash && `нал ${money(paidCash)}`, paidKaspi && `каспи ${money(paidKaspi)}`, paidQr && `QR ${money(paidQr)}`].filter(Boolean).join(' · ') || (Number(o.paidTotal) > 0 ? `погашение долга ${money(Number(o.paidTotal))}` : '—')}</span></div>
+                <div style={{ display: 'flex', fontSize: 13, color: '#5f5952' }}><span>Оплата</span><span style={{ marginLeft: 'auto' }}>{paidWhere(o) || [paidCash && `нал ${money(paidCash)}`, paidKaspi && `каспи ${money(paidKaspi)}`, paidQr && `QR ${money(paidQr)}`].filter(Boolean).join(' · ') || '—'}</span></div>
                 {Number(o.discountSum) > 0 && <div style={{ display: 'flex', fontSize: 13, color: '#c0532a', fontWeight: 700 }}><span>Скидка</span><span style={{ marginLeft: 'auto' }}>−{money(Number(o.discountSum))} ₸{Number(o.discountPct) > 0 ? ` (${Number(o.discountPct)}%)` : ''}</span></div>}
                 {checkDebt(o) > 0 && <div style={{ display: 'flex', fontSize: 13, color: '#c0532a', fontWeight: 700 }}><span>Долг (остаток)</span><span style={{ marginLeft: 'auto' }}>{money(checkDebt(o))} ₸</span></div>}
                 {Number(o.changeSum) > 0 && <div style={{ display: 'flex', fontSize: 13, color: '#5f5952' }}><span>Сдача</span><span style={{ marginLeft: 'auto' }}>{money(Number(o.changeSum))} ₸</span></div>}
