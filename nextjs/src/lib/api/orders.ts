@@ -48,6 +48,22 @@ export async function payDebt(body: { uid?: string; cardId: string; splits: { ac
   const r = await post('/api/branch/debt', body)
   return { ok: r.ok, error: r.error as string | undefined, paid: r.data?.paid as number | undefined, debtLeft: r.data?.debtLeft as number | undefined }
 }
+// «Изменить оплату» чека: как приняты деньги (группы «день + вид» со счетами) и смена раскладки по счетам.
+export interface CheckPayGroup { key: string; date: string; kind: 'sale' | 'repay'; total: number; rows: { accountId: string; account: string; amount: number }[] }
+export async function checkPayments(cardId: string, uid?: string) {
+  const r = await send(`/api/branch/check-pay?cardId=${encodeURIComponent(cardId)}${uid ? `&uid=${uid}` : ''}`, 'GET')
+  return {
+    ok: r.ok, error: r.error as string | undefined,
+    docNumber: (r.data?.docNumber || '') as string, docDate: (r.data?.docDate || '') as string,
+    total: Number(r.data?.total) || 0, paid: Number(r.data?.paid) || 0,
+    groups: (r.data?.groups || []) as CheckPayGroup[],
+    locked: (r.data?.locked || []) as { date: string; account: string; amount: number; comment: string }[],
+  }
+}
+export async function changeCheckPayments(body: { uid?: string; cardId: string; groups: { key: string; splits: { accountId: string; amount: number }[] }[] }) {
+  const r = await post('/api/branch/check-pay', body)
+  return { ok: r.ok, error: r.error as string | undefined, changed: Number(r.data?.changed) || 0, trimmed: Number(r.data?.trimmed) || 0 }
+}
 // Возврат по чеку (касса магазина): позиции с кол-вом (пусто → весь чек), цена возврата
 // (пусто → себестоимость) + счёт возврата.
 export async function returnSale(body: { uid?: string; cardId: string; items?: { posId: string; qty: number; price?: number }[]; accountId?: string; date?: string }) {

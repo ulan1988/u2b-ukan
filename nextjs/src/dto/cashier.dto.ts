@@ -141,6 +141,17 @@ export const payDebtSchema = z.object({
 })
 export type PayDebtInput = z.infer<typeof payDebtSchema>
 
+// «Изменить оплату» чека: по каждой группе оплат (ключ «день|вид») — новая раскладка по счетам.
+// Сумма группы остаётся прежней (сервер сверяет), меняются только счета.
+export const checkPaySchema = z.object({
+  uid: z.string().uuid().optional(),
+  cardId: z.string().min(1),
+  groups: z.array(z.object({
+    key: z.string().regex(/^\d{4}-\d{2}-\d{2}\|(sale|repay)$/),
+    splits: z.array(z.object({ accountId: z.string().uuid(), amount: z.coerce.number().nonnegative() })).min(1),
+  })).min(1),
+})
+
 // «Прочий доход» (касса/Расчёт): деньги без товара — приход по счетам + делёж с головным 60/40.
 // Склад и накладные НЕ трогаются: себестоимости нет, вся сумма = бонус, 60% — доля ГО.
 // hqPct задаёт другую долю (например 0.5) — только когда владелец скажет по конкретному дню.

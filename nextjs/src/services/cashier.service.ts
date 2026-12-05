@@ -511,6 +511,124 @@ export async function payDebt(cardId: string, splits: { accountId: string; amoun
   return { ok: true as const, paid: paidNow, debtLeft: Math.max(0, debt - paidNow), date: day }
 }
 
+// ── «ИЗМЕНИТЬ ОПЛАТУ» ЧЕКА (слово владельца 05.12.2026) ─────────────────────────────────
+// Кассир принял деньги не на тот счёт (нал вместо каспи, или оплата была смешанной). Чек, накладная,
+// склад и долг покупателя НЕ трогаются — меняется только то, на какие счета легли уже принятые деньги.
+// Оплаты чека собраны группами «день + вид» (оплата при продаже / погашение долга): сумма группы
+// остаётся прежней, меняется её раскладка по счетам. Порядок, как просил владелец: сначала старые
+// оплаты по документу отменяются, потом встают изменённые (одним запросом — либо всё, либо ничего).
+const payKindOf = (comment: string): 'sale' | 'repay' | 'other' =>
+  /^Погашение долга/i.test(comment || '') ? 'repay' : /^Касса /i.test(comment || '') ? 'sale' : 'other'
+const paySlot = (name: string): 'cash' | 'kaspi' | 'qr' => /kaspi|касп/i.test(name || '') ? 'kaspi' : /банк/i.test(name || '') ? 'qr' : 'cash'
+const dmy = (d: string) => String(d || '').split('-').reverse().join('.')
+
+export async function checkPayments(cardId: string, orgId?: string | null) {
+  const [order] = await repo.getOrder(cardId)
+  if (!order) return { ok: false as const, error: 'Чек не найден' }
+  if (orgId && order.orgId !== orgId) return { ok: false as const, error: 'Чек другой организации' }
+  if (!order.linkedDocId) return { ok: false as const, error: 'Чек не проведён' }
+  const { sqlClient } = await import('../lib/db')
+  const [doc] = await sqlClient`select number, date::text d, total::float total from documents where id=${order.linkedDocId}` as unknown as Array<any>
+  const rows = await payRepo.inByDocument(order.linkedDocId as string)
+  const groups: Array<{ key: string; date: string; kind: 'sale' | 'repay'; total: number; ids: string[]; rows: { accountId: string; account: string; amount: number }[] }> = []
+  const locked: Array<{ date: string; account: string; amount: number; comment: string }> = []
+  for (const r of rows) {
+    const kind = payKindOf(r.comment)
+    if (kind === 'other' || r.finRowId || !r.accountId) { locked.push({ date: r.date, account: r.account, amount: r.amount, comment: r.comment }); continue }
+    const key = `${r.date}|${kind}`
+    let g = groups.find(x => x.key === key)
+    if (!g) { g = { key, date: r.date, kind, total: 0, ids: [], rows: [] }; groups.push(g) }
+    g.ids.push(r.id); g.total = Math.round((g.total + r.amount) * 100) / 100
+    const a = g.rows.find(x => x.accountId === r.accountId)
+    if (a) a.amount = Math.round((a.amount + r.amount) * 100) / 100
+    else g.rows.push({ accountId: r.accountId, account: r.account, amount: r.amount })
+  }
+  const paid = Math.round(rows.reduce((s, r) => s + r.amount, 0) * 100) / 100
+  return {
+    ok: true as const, cardId, docNumber: doc?.number || '', docDate: doc?.d || '', total: Number(doc?.total) || 0, paid,
+    groups: groups.map(({ ids, ...g }) => g), locked,
+    _ids: Object.fromEntries(groups.map(g => [g.key, g.ids])) as Record<string, string[]>,
+    _first: rows[0] || null,
+  }
+}
+
+export async function changeCheckPayments(cardId: string, input: { key: string; splits: { accountId: string; amount: number }[] }[], actor?: Session | null, orgId?: string | null) {
+  const cur: any = await checkPayments(cardId, orgId)
+  if (!cur.ok) return cur as { ok: false; error: string }
+  const [order] = await repo.getOrder(cardId)
+  const { db } = await import('../lib/db')
+  const { cashAccounts } = await import('../db/schema')
+  const { eq } = await import('drizzle-orm')
+  const accs = (await db.select().from(cashAccounts).where(eq(cashAccounts.orgId, order.orgId))).filter((a: any) => !a.archived)
+  const accName = (id: string) => (accs.find((a: any) => a.id === id)?.name as string) || ''
+  const money2 = (v: number) => Math.round(v * 100) / 100
+  const fmt = (v: number) => Math.round(v).toLocaleString('ru-RU')
+  const short = (rows: { accountId: string; amount: number }[]) => rows.map(r => `${accName(r.accountId) || 'счёт'} ${fmt(r.amount)}`).join(' + ')
+
+  const delIds: string[] = []
+  const ins: Parameters<typeof payRepo.replaceIn>[1] = []
+  const log: string[] = []
+  const days = new Set<string>()
+  let saleTouched = false
+  for (const gi of input || []) {
+    const g = (cur.groups as any[]).find(x => x.key === gi.key)
+    if (!g) return { ok: false as const, error: 'Оплаты чека изменились — откройте окно заново' }
+    // одна строка на счёт, нули отбрасываем
+    const next: { accountId: string; amount: number }[] = []
+    for (const s of gi.splits || []) {
+      const amt = money2(Number(s.amount) || 0)
+      if (amt <= 0) continue
+      if (!accs.some((a: any) => a.id === s.accountId)) return { ok: false as const, error: 'Счёт не найден в этой организации' }
+      const hit = next.find(x => x.accountId === s.accountId)
+      if (hit) hit.amount = money2(hit.amount + amt); else next.push({ accountId: s.accountId, amount: amt })
+    }
+    const sum = money2(next.reduce((s, x) => s + x.amount, 0))
+    if (Math.abs(sum - g.total) > 0.005)
+      return { ok: false as const, error: `Сумма по счетам ${fmt(sum)} ₸ не равна оплате ${fmt(g.total)} ₸ (${dmy(g.date)}) — сумма оплаты не меняется, меняются только счета` }
+    const same = next.length === g.rows.length && next.every(x => Math.abs((g.rows.find((r: any) => r.accountId === x.accountId)?.amount || 0) - x.amount) <= 0.005)
+    if (same) continue
+    delIds.push(...(cur._ids[g.key] || []))
+    for (const x of next) {
+      const slot = paySlot(accName(x.accountId))
+      ins.push({
+        id: randomUUID(), orgId: order.orgId, contragentId: (cur._first?.contragentId || order.contactId) as string, amount: x.amount, date: g.date,
+        cashAccountId: x.accountId, documentId: order.linkedDocId as string, projectId: cur._first?.projectId || (order as any).specProjectId || null,
+        comment: g.kind === 'repay' ? `Погашение долга ${cardId}` : `Касса ${cardId} · ${slot === 'cash' ? 'нал' : slot === 'kaspi' ? 'каспи' : 'QR'}`,
+      })
+    }
+    log.push(`${dmy(g.date)} · ${g.kind === 'repay' ? 'погашение долга' : 'оплата при продаже'}: ${short(g.rows)} → ${short(next)}`)
+    days.add(g.date)
+    if (g.kind === 'sale') saleTouched = true
+  }
+  if (!delIds.length) return { ok: true as const, changed: 0 }
+
+  const res = await payRepo.replaceIn(delIds, ins)
+  if (res.deleted !== delIds.length || res.inserted !== ins.length)
+    return { ok: false as const, error: 'Оплата уже изменена (повторное нажатие) — откройте чек заново' }
+
+  // Снимок способа оплаты на карточке (по нему сверка дня «по чекам») — только если меняли оплату при продаже.
+  if (saleTouched) {
+    const after = await payRepo.inByDocument(order.linkedDocId as string)
+    const snap = { cash: 0, kaspi: 0, qr: 0 }
+    for (const r of after) if (payKindOf(r.comment) === 'sale' && !r.finRowId) snap[paySlot(r.account)] += r.amount
+    const positions = await repo.positionsByCard(cardId)
+    const { lineAmount } = await import('../lib/lineAmount')
+    const subtotal = positions.reduce((s: number, p: any) => s + lineAmount({ name: p.name1c || p.oral, qty: p.qty, price: p.price, widthCm: p.widthCm }), 0)
+    const net = Math.max(0, money2(subtotal - (Number((order as any).discountSum) || 0)))
+    const methods = [snap.cash > 0 && 'Наличка', snap.kaspi > 0 && 'Каспи', snap.qr > 0 && 'QR'].filter(Boolean) as string[]
+    const debt = Math.max(0, money2(net - snap.cash - snap.kaspi - snap.qr))
+    const label = debt > 0 ? (methods.length ? 'Частично' : 'Долг') : (methods.length > 1 ? 'Смешанная' : methods[0] || 'Наличка')
+    await repo.updateOrder(cardId, { paidCash: String(money2(snap.cash)), paidKaspi: String(money2(snap.kaspi)), paidQr: String(money2(snap.qr)), payment: label } as any)
+  }
+  // ДОМИНО QR: банк магазина = деньги головного, инкассация идёт по дню продажи. Убрали деньги с банка — лишнее
+  // за этот день снимается с обеих сторон; добавили на банк — недостающее досылается головному.
+  let trimmed = 0
+  for (const d of Array.from(days)) { try { trimmed += await trimSellerBankToHq(order.orgId, d) } catch (e) { console.error('trimSellerBankToHq', cardId, e) } }
+  try { await syncSellerBankToHq(order.orgId) } catch { /* noop */ }
+  await repo.insertHistory({ cardId, action: 'payEdit', detail: `Оплата изменена — ${log.join('; ')}`, userName: actor?.name || 'Система' })
+  return { ok: true as const, changed: log.length, days: Array.from(days), trimmed }
+}
+
 // ── Касса продавца (филиал-магазин, напр. «Магазин Кристалл») ────────────────────────────
 // Продавец с телефона набирает товар из каталога (NomPicker) и сразу пробивает чек: одна
 // кнопка = карточка-продажа в книге филиала + проведение расходной (склад филиала −) + оплаты.

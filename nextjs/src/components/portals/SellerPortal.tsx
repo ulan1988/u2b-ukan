@@ -22,6 +22,7 @@ import { itemName } from '@/lib/itemName'
 import { extractRal, ralOrdered } from '@/lib/ral'
 import { otherIncomeDay, otherIncome, branchOrders, sellCheck, editCheck, returnSale, exchangeCheck, payDebt, goodsDebts as fetchGoodsDebts, goodsDebtDay, addGoodsDebtBatch, settleGoodsDebt, deleteGoodsDebt, cancelStoreSale, encashment, moveMoney } from '@/lib/api/orders'
 import { freeReturn, freeReturnsDay, cancelFreeReturn } from '@/lib/api/orders'
+import { checkPayments, changeCheckPayments, type CheckPayGroup } from '@/lib/api/orders'
 import ClientApp from '@/components/portals/ClientApp'
 import { useChatNew } from '@/components/ChatWidget'
 import { fetchRefs } from '@/lib/api/refs'
@@ -148,6 +149,13 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   const [retAcc, setRetAcc] = useState('')
   const [repayFor, setRepayFor] = useState<any>(null)                   // чек, по которому открыто погашение
   const [repaySplit, setRepaySplit] = useState<Record<string, string>>({})  // сумма по каждому счёту (смешанная)
+  // «Изменить оплату» чека: как приняты деньги (группы «день + вид») и новая раскладка той же суммы по счетам
+  const [peFor, setPeFor] = useState<any>(null)
+  const [peData, setPeData] = useState<null | { groups: CheckPayGroup[]; locked: { date: string; account: string; amount: number; comment: string }[] }>(null)
+  const [peErr, setPeErr] = useState('')
+  const [peVals, setPeVals] = useState<Record<string, Record<string, string>>>({})   // группа → счёт → сумма
+  const [peAsk, setPeAsk] = useState(false)                 // контрольный вопрос перед сменой оплаты
+  const peAskAt = useRef(0); const peLock = useRef(false); const peCard = useRef('')
   // «Долги»: под-вкладки «Долг клиентов» (чеки) / «Долг товаров» (взяли у соседа — вернём товаром).
   const [debtTab, setDebtTab] = useState<'clients' | 'goods' | 'history'>('clients')
   // «История» долга товаров: действия за выбранный день (по умолчанию сегодня; на следующий день откроется уже его день)
@@ -990,6 +998,39 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
     if (!r.ok) { showMsg('⚠ ' + (r.error || 'Не удалось')); return }
     setRepayFor(null); await load()
     showMsg(`✓ Погашено ${money(r.paid || 0)} ₸${repayDate !== localDay() ? ' (' + repayDate + ')' : ''}${r.debtLeft ? ` · остаток долга ${money(r.debtLeft)}` : ''}`)
+  }
+
+  // ── «ИЗМЕНИТЬ ОПЛАТУ» ЧЕКА (слово владельца 05.12.2026) ──
+  // Деньги приняли не на тот счёт: окно показывает, как они приняты, и даёт разложить ту же сумму по счетам заново.
+  // Счета окна: счета кассы + счёт из старой оплаты, которого в списке уже нет (архивный) — чтобы сумма сходилась.
+  const peAccs = (g: CheckPayGroup) => [...accounts, ...g.rows.filter(r => !accounts.some((a: any) => a.id === r.accountId)).map(r => ({ id: r.accountId, name: r.account }))]
+  const peSum = (g: CheckPayGroup) => Math.round(peAccs(g).reduce((s: number, a: any) => s + num((peVals[g.key] || {})[a.id] || ''), 0) * 100) / 100
+  const peChanged = (g: CheckPayGroup) => peAccs(g).some((a: any) => Math.abs(num((peVals[g.key] || {})[a.id] || '') - (g.rows.find(r => r.accountId === a.id)?.amount || 0)) > 0.005)
+  const peNew = (g: CheckPayGroup) => peAccs(g).map((a: any) => ({ accountId: a.id as string, account: a.name as string, amount: num((peVals[g.key] || {})[a.id] || '') })).filter(x => x.amount > 0)
+  const peText = (rows: { account: string; amount: number }[]) => rows.map(r => `${r.account} ${money(r.amount)}`).join(' + ') || '—'
+  const dmyOf = (d: string) => String(d || '').split('-').reverse().join('.')
+  async function openPayEdit(o: any) {
+    peCard.current = o.id
+    setPeFor(o); setPeData(null); setPeErr(''); setPeAsk(false); setPeVals({})
+    const r = await checkPayments(o.id, user.id)
+    if (peCard.current !== o.id) return   // окно уже закрыли или открыли другой чек
+    if (!r.ok) { setPeErr(r.error || 'нет ответа сервера'); return }
+    const v: Record<string, Record<string, string>> = {}
+    for (const g of r.groups) { v[g.key] = {}; for (const x of g.rows) v[g.key][x.accountId] = String(x.amount) }
+    setPeVals(v); setPeData({ groups: r.groups, locked: r.locked })
+  }
+  function closePayEdit() { peCard.current = ''; setPeFor(null); setPeAsk(false) }
+  async function confirmPayEdit() {
+    if (!peFor || !peData || peLock.current) return
+    if (Date.now() - peAskAt.current < 500) return   // второй тап двойного нажатия — не ответ «да»
+    const groups = peData.groups.filter(peChanged).map(g => ({ key: g.key, splits: peNew(g).map(x => ({ accountId: x.accountId, amount: x.amount })) }))
+    if (!groups.length) return
+    peLock.current = true; setBusy(true)
+    const r = await changeCheckPayments({ uid: user.id, cardId: peFor.id, groups })
+    peLock.current = false; setBusy(false)
+    if (!r.ok) { setPeAsk(false); showMsg('⚠ ' + (r.error || 'Не удалось изменить оплату')); return }
+    closePayEdit(); await load()
+    showMsg(`✓ Оплата изменена${r.trimmed ? ` · инкассация QR головному уменьшена на ${money(r.trimmed)} ₸` : ''}`)
   }
 
   const sold = checks.filter((o: any) => o.prodPhase === 'sold' || o.linkedDocId)
@@ -2152,7 +2193,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                 })}
               </div>
               <div style={{ padding: 14, borderTop: '1px solid #f1ede8', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <div style={{ display: 'flex', fontSize: 13, color: '#5f5952' }}><span>Оплата</span><span style={{ marginLeft: 'auto' }}>{[paidCash && `нал ${money(paidCash)}`, paidKaspi && `каспи ${money(paidKaspi)}`, paidQr && `QR ${money(paidQr)}`].filter(Boolean).join(' · ') || '—'}</span></div>
+                <div style={{ display: 'flex', fontSize: 13, color: '#5f5952' }}><span>Оплата</span><span style={{ marginLeft: 'auto' }}>{[paidCash && `нал ${money(paidCash)}`, paidKaspi && `каспи ${money(paidKaspi)}`, paidQr && `QR ${money(paidQr)}`].filter(Boolean).join(' · ') || (Number(o.paidTotal) > 0 ? `погашение долга ${money(Number(o.paidTotal))}` : '—')}</span></div>
                 {Number(o.discountSum) > 0 && <div style={{ display: 'flex', fontSize: 13, color: '#c0532a', fontWeight: 700 }}><span>Скидка</span><span style={{ marginLeft: 'auto' }}>−{money(Number(o.discountSum))} ₸{Number(o.discountPct) > 0 ? ` (${Number(o.discountPct)}%)` : ''}</span></div>}
                 {checkDebt(o) > 0 && <div style={{ display: 'flex', fontSize: 13, color: '#c0532a', fontWeight: 700 }}><span>Долг (остаток)</span><span style={{ marginLeft: 'auto' }}>{money(checkDebt(o))} ₸</span></div>}
                 {Number(o.changeSum) > 0 && <div style={{ display: 'flex', fontSize: 13, color: '#5f5952' }}><span>Сдача</span><span style={{ marginLeft: 'auto' }}>{money(Number(o.changeSum))} ₸</span></div>}
@@ -2169,10 +2210,119 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                 {retSum === 0 && (
                   <button onClick={() => { const c = viewChk; setViewChk(null); openEdit(c) }} style={{ marginTop: 6, border: '1.5px solid #d8d3cc', background: '#fff', color: DARK, borderRadius: 11, padding: '12px', cursor: 'pointer', fontSize: 14.5, fontWeight: 800, fontFamily: 'inherit' }}>✏️ Изменить чек</button>
                 )}
+                {/* Изменить оплату: деньги приняли не на тот счёт — та же сумма раскладывается по счетам заново */}
+                {Number(o.paidTotal) > 0 && (
+                  <button onClick={() => { const c = viewChk; setViewChk(null); openPayEdit(c) }} style={{ border: '1.5px solid #d8d3cc', background: '#fff', color: DARK, borderRadius: 11, padding: '12px', cursor: 'pointer', fontSize: 14.5, fontWeight: 800, fontFamily: 'inherit' }}>💳 Изменить оплату</button>
+                )}
                 <button onClick={() => { const c = viewChk; setViewChk(null); openReturn(c) }} style={{ marginTop: 6, border: '1.5px solid #e6c9b8', background: '#fff', color: '#c0532a', borderRadius: 11, padding: '12px', cursor: 'pointer', fontSize: 14.5, fontWeight: 800, fontFamily: 'inherit' }}>↩ Возврат по чеку</button>
                 <button onClick={() => { const c = viewChk; setViewChk(null); openExchange(c) }} style={{ border: '1.5px solid #c7d6f0', background: '#fff', color: '#2f5aa8', borderRadius: 11, padding: '12px', cursor: 'pointer', fontSize: 14.5, fontWeight: 800, fontFamily: 'inherit' }}>🔄 Обмен по чеку</button>
                 <button disabled={busy} onClick={() => doCancelSale(viewChk)} title="Полностью отменить продажу (товар на склад, деньги снять, чек аннулировать)" style={{ marginTop: 6, border: '1.5px solid #e6c9b8', background: '#fff8f5', color: '#c0532a', borderRadius: 11, padding: '12px', cursor: busy ? 'default' : 'pointer', fontSize: 14.5, fontWeight: 800, fontFamily: 'inherit' }}>🗑 Отменить продажу</button>
               </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {/* ИЗМЕНИТЬ ОПЛАТУ — как приняты деньги по чеку и новая раскладка той же суммы по счетам */}
+      {peFor && (() => {
+        const o = peFor
+        const groups = peData?.groups || []
+        const changed = groups.filter(peChanged)
+        const bad = groups.find(g => Math.abs(peSum(g) - g.total) > 0.005)
+        const ready = !!peData && changed.length > 0 && !bad
+        const isBank = (name: string) => /банк/i.test(name || '')
+        // Домино QR: насколько изменится сумма на банковском счёте (она же — инкассация головному за этот день)
+        const qrMoves = changed.map(g => {
+          const was = g.rows.filter(r => isBank(r.account)).reduce((s, r) => s + r.amount, 0)
+          const now = peNew(g).filter(r => isBank(r.account)).reduce((s, r) => s + r.amount, 0)
+          return { date: g.date, d: Math.round((now - was) * 100) / 100 }
+        }).filter(x => Math.abs(x.d) > 0.005)
+        const sm = { border: '1.5px solid #e6e2dc', background: '#fff', borderRadius: 8, padding: '8px 11px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, color: '#4a443c', fontWeight: 700 } as const
+        return (
+          <div onClick={closePayEdit} style={{ position: 'fixed', inset: 0, background: 'rgba(38,35,31,.45)', zIndex: 400, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+            <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: '16px 16px 0 0', width: '100%', maxWidth: 760, maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}>
+              <div style={{ padding: '12px 16px', borderBottom: '1px solid #f1ede8', display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 15, fontWeight: 800 }}>💳 Изменить оплату</div>
+                  <div style={{ fontSize: 12, color: '#8a8377' }}>{o.toName || o.contactName || o.fromName || 'Розница'} · № {o.docNumber || o.id} · чек {money(cardTotal(o))} ₸</div>
+                </div>
+                <button onClick={closePayEdit} style={{ border: 'none', background: '#f7f5f2', color: '#6b645b', borderRadius: 9, padding: '8px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 14 }}>✕</button>
+              </div>
+              {peAsk ? (
+                <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto' }}>
+                  <div style={{ fontSize: 21, fontWeight: 800, color: DARK }}>Изменить оплату?</div>
+                  {changed.map(g => (
+                    <div key={g.key} style={{ border: '1.5px solid #e6e2dc', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div style={{ fontSize: 12.5, color: '#8a8377', fontWeight: 700 }}>{dmyOf(g.date)} · {g.kind === 'repay' ? 'погашение долга' : 'оплата при продаже'} · {money(g.total)} ₸</div>
+                      <div style={{ fontSize: 15, color: '#8a8377' }}>Было: <span style={{ textDecoration: 'line-through' }}>{peText(g.rows)}</span></div>
+                      <div style={{ fontSize: 17, fontWeight: 800, color: DARK }}>Станет: {peText(peNew(g))}</div>
+                    </div>
+                  ))}
+                  <div style={{ fontSize: 13, color: '#5f5952', lineHeight: 1.45 }}>
+                    Старая оплата по накладной отменится, новая встанет тем же днём. Чек, склад и долг покупателя не меняются — меняются остатки счетов и «Касса дня» за этот день.
+                    {qrMoves.map(x => <div key={x.date} style={{ color: '#b4791a', fontWeight: 700 }}>QR за {dmyOf(x.date)}: инкассация головному {x.d > 0 ? 'вырастет' : 'уменьшится'} на {money(Math.abs(x.d))} ₸</div>)}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button disabled={busy} onClick={() => setPeAsk(false)} style={{ flex: 1, border: '1.5px solid #d8d3cc', background: '#fff', color: DARK, borderRadius: 12, padding: '16px 8px', cursor: 'pointer', fontSize: 16, fontWeight: 800, fontFamily: 'inherit' }}>✕ Нет</button>
+                    <button disabled={busy} onClick={confirmPayEdit} style={{ flex: 2, border: 'none', background: busy ? '#9bb5a6' : GREEN, color: '#fff', borderRadius: 12, padding: '16px 8px', cursor: busy ? 'default' : 'pointer', fontSize: 16, fontWeight: 800, fontFamily: 'inherit' }}>{busy ? '…' : '✓ Да, изменить'}</button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto' }}>
+                  {!peData && !peErr && <div style={{ fontSize: 14, color: '#8a8377', padding: '14px 0' }}>⏳ Загружаю оплаты чека…</div>}
+                  {peErr && (
+                    <div style={{ fontSize: 13.5, color: '#c0532a', fontWeight: 700 }}>
+                      Не удалось загрузить оплаты чека ({peErr})
+                      <button onClick={() => openPayEdit(o)} style={{ ...sm, marginLeft: 8 }}>↻ Повторить</button>
+                    </div>
+                  )}
+                  {peData && !groups.length && (
+                    <div style={{ fontSize: 13.5, color: '#5f5952', lineHeight: 1.45 }}>
+                      {peData.locked.length ? 'Оплат, которые можно поменять здесь, по чеку нет.' : 'Денег по чеку ещё не принимали — весь чек в долге. Деньги принимает кнопка «Погасить долг».'}
+                    </div>
+                  )}
+                  {groups.map((g, gi) => {
+                    const accs = peAccs(g)
+                    const left = Math.round((g.total - peSum(g)) * 100) / 100
+                    return (
+                      <div key={g.key} style={{ border: '1.5px solid #e6e2dc', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                          <span style={{ fontSize: 13, fontWeight: 800, color: DARK }}>{dmyOf(g.date)} · {g.kind === 'repay' ? 'погашение долга' : 'оплата при продаже'}</span>
+                          <span style={{ marginLeft: 'auto', fontSize: 16, fontWeight: 800 }}>{money(g.total)} ₸</span>
+                        </div>
+                        <div style={{ fontSize: 12.5, color: '#8a8377' }}>Принято сейчас: {peText(g.rows)}</div>
+                        {accs.map((a: any, ai: number) => (
+                          <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ flex: 1, fontSize: 13.5, color: '#4a443c' }}>{a.name}</span>
+                            <input ref={gi === 0 && ai === 0 ? cursorHere : undefined} data-pe={`${gi}-${ai}`} value={(peVals[g.key] || {})[a.id] ?? ''} inputMode="decimal" placeholder="0"
+                              onFocus={e => e.target.select()}
+                              onChange={e => { const val = e.target.value.replace(/[^0-9.,]/g, ''); setPeVals(m => ({ ...m, [g.key]: { ...(m[g.key] || {}), [a.id]: val } })) }}
+                              onKeyDown={enterTo(ai + 1 < accs.length ? `input[data-pe="${gi}-${ai + 1}"]` : gi + 1 < groups.length ? `input[data-pe="${gi + 1}-0"]` : 'button[data-pe-go]') as any}
+                              style={{ ...inp, width: 124 }} />
+                            <button onClick={() => setPeVals(m => ({ ...m, [g.key]: { [a.id]: String(g.total) } }))} style={sm}>всё</button>
+                          </div>
+                        ))}
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: Math.abs(left) <= 0.005 ? GREEN : '#c0532a' }}>
+                          {Math.abs(left) <= 0.005 ? '✓ распределено' : left > 0 ? `осталось распределить ${money(left)} ₸` : `перебор ${money(-left)} ₸`}
+                        </div>
+                      </div>
+                    )
+                  })}
+                  {!!peData?.locked.length && (
+                    <div style={{ fontSize: 12.5, color: '#8a8377', lineHeight: 1.45 }}>
+                      Здесь не меняется (внесено не кассой):
+                      {peData.locked.map((l, i) => <div key={i}>{dmyOf(l.date)} · {l.account || 'без счёта'} · {money(l.amount)} ₸</div>)}
+                    </div>
+                  )}
+                  {!!groups.length && <div style={{ fontSize: 12, color: '#8a8377' }}>Сумма оплаты не меняется — меняются только счета.</div>}
+                  {!!groups.length && (
+                    <button data-pe-go disabled={!ready} onClick={() => { if (!ready) return; peAskAt.current = Date.now(); setPeAsk(true) }}
+                      style={{ border: 'none', background: ready ? GREEN : '#9bb5a6', color: '#fff', borderRadius: 12, padding: '14px 8px', cursor: ready ? 'pointer' : 'default', fontSize: 15.5, fontWeight: 800, fontFamily: 'inherit' }}>
+                      {bad ? 'Сумма по счетам не сходится' : !changed.length ? 'Оплата не изменена' : '💳 Изменить оплату'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )
