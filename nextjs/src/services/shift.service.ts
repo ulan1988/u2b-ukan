@@ -518,7 +518,7 @@ export async function cashReport(orgId: string, from: string, to: string) {
   // ПРОДАЖА — оплачено по накладным В ДЕНЬ продажи; ДОЛГ — неоплаченный в тот же день остаток этих накладных;
   // КАССА — платежи по накладным дня на свой счёт; ОПЛАТА ДОЛГА — платежи по накладным ПРОШЛЫХ дней (отдельной колонкой).
   const xlByDay: Record<string, any> = {}
-  const xlOf = (day: string) => (xlByDay[day] = xlByDay[day] || { sale: 0, debt: 0, kassa: {}, dp: {}, zp: {}, exp: {}, retm: {}, buy: {}, inc: {}, hqin: {} })
+  const xlOf = (day: string) => (xlByDay[day] = xlByDay[day] || { sale: 0, debt: 0, kassa: {}, dp: {}, zp: {}, exp: {}, retm: {}, buy: {}, inc: {}, hqin: {}, incTo: {} })
   if (orgKind === 'producer_seller') {
     const docRows = await sqlClient`
       select d.date::text as "day", coalesce(sum(least(ps.same, d.total)),0)::float sale, coalesce(sum(greatest(d.total - ps.same, 0)),0)::float debt
@@ -551,6 +551,15 @@ export async function cashReport(orgId: string, from: string, to: string) {
     for (const d of docRows) { const x = xlOf(d.day); x.sale = num(d.sale); x.debt = num(d.debt); ensure(d.day) }
     for (const p of payRows) { const x = xlOf(p.day); for (const k of ['kassa', 'dp', 'retm', 'buy', 'inc', 'hqin']) if (num(p[k])) x[k][p.acc] = (x[k][p.acc] || 0) + num(p[k]); if (num(p.kassa) || num(p.dp) || num(p.retm) || num(p.buy) || num(p.inc) || num(p.hqin)) ensure(p.day) }
     for (const f of finAccRows) { const x = xlOf(f.day); for (const k of ['zp', 'exp']) if (num(f[k])) x[k][f.acc] = (x[k][f.acc] || 0) + num(f[k]) }
+    // КУДА СДАНО (слово владельца 05.12.2026: «инкассация же в банковский счёт, каждый вечер делаем — почему в каспи»).
+    // Инкассация — пара платежей: расход со счёта филиала (у Нипы это KASPI GOLD) и приход на счёт ГОЛОВНОГО (Банковский счет).
+    // В таблице важно, КУДА деньги пришли, поэтому буква у суммы — счёт головного, а счёт филиала остаётся в подсказке.
+    const toRows = await sqlClient`
+      select p.date::text as "day", coalesce(ca.name, '—') acc, sum(p.amount)::float amt
+      from payments p left join cash_accounts ca on ca.id = p.cash_account_id
+      where p.direction = 'in' and p.comment like ${'Инкассация от «' + orgId + '»%'} and p.date between ${from} and ${to} group by 1, 2
+    ` as unknown as Array<any>
+    for (const t of toRows) { const x = xlOf(t.day); x.incTo[t.acc] = (x.incTo[t.acc] || 0) + num(t.amt) }
   }
   const sumObj = (o: Record<string, number>) => Object.values(o || {}).reduce((s, v) => s + (Number(v) || 0), 0)
 
@@ -587,7 +596,7 @@ export async function cashReport(orgId: string, from: string, to: string) {
       const itog = accounts.reduce((s: number, a: any) => s + money[a.id], 0)
       const diff = (kassaT - retM + x.debt) - xOtp       // H: касса − возврат деньгами + долг = отпуск
       const incT = sumObj(x.inc), hqinT = sumObj(x.hqin)
-      const xl = { sale: x.sale, debt: x.debt, otpusk: xOtp, kassa: x.kassa, kassaT, dp: x.dp, dpT, zp: x.zp, zpT, exp: x.exp, expT, retm: x.retm, retM, buy: x.buy, buyT, money, itog, diff, ok: Math.abs(diff) < 1, inc: x.inc, incT, hqin: x.hqin, hqinT }
+      const xl = { sale: x.sale, debt: x.debt, otpusk: xOtp, kassa: x.kassa, kassaT, dp: x.dp, dpT, zp: x.zp, zpT, exp: x.exp, expT, retm: x.retm, retM, buy: x.buy, buyT, money, itog, diff, ok: Math.abs(diff) < 1, inc: x.inc, incT, incTo: x.incTo, hqin: x.hqin, hqinT }
       return { ...r, salary, paid, paidDoc, ret, cost, otpusk: xOtp, margin, split60, split40, zpPlus40, bal, balTotal, debt: x.debt, expense: salary + r.current, ok: xl.ok, xl }
     }
     return { ...r, salary, paid, paidDoc, ret, cost, otpusk, margin, split60, split40, zpPlus40, bal, balTotal, debt, expense: salary + r.current, ok: Math.abs((paidDoc + debt) - r.sold) < 1 }

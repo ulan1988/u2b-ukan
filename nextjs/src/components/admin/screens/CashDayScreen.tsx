@@ -289,6 +289,12 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
           const neg = (v: number) => (v < 0 ? COLORS.primaryDark : COLORS.text)
           const nCols = 1 + 5 + 3 + (hasBuy ? 1 : 0) + (kAcc.length || 1) + 1 + mAcc.length + 1 + 1 + (hasHqIn ? 1 : 0) + 2 + bAcc.length + 1
           const withAcc = (sum: number, o: any) => <span title={names(o)}>{m(sum)}<span style={tag}>{letters(o)}</span></span>
+          // инкассация: буква — счёт ГОЛОВНОГО, куда деньги пришли (ключи — имена счетов головного); откуда ушли — в подсказке
+          const incCell = (x: any) => {
+            const to = Object.keys(x.incTo || {}).filter(k => Number(x.incTo[k]))
+            const tip = `со счёта: ${names(x.inc) || '—'}${to.length ? ' → головному на: ' + to.map(k => `${k}: ${m(x.incTo[k])}`).join(' · ') : ''}`
+            return <span title={tip}>{m(x.incT)}<span style={tag}>{to.length ? '→' + to.map(k => short(k).slice(0, 1)).join('+') : letters(x.inc)}</span></span>
+          }
           return <div style={{ ...card, padding: 0 }}>
             <div style={{ overflow: 'auto', maxHeight: 'calc(100vh - 96px)' }}>
             <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
@@ -318,7 +324,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                   <th style={h2}>сумма</th>
                   {mAcc.map((a: any, i: number) => <th key={a.id} style={{ ...h2, ...(i === 0 ? sep : {}) }} title={a.name}>{short(a.name)}</th>)}
                   <th style={{ ...h2, ...(mAcc.length ? {} : sep) }}>ИТОГ</th>
-                  <th style={{ ...h2, ...sep }} title="сдано головному">сдано</th>
+                  <th style={{ ...h2, ...sep }} title="сдано головному · буква после стрелки — счёт головного, куда пришли деньги">сдано</th>
                   {hasHqIn && <th style={h2} title="головной вернул деньги филиалу">от ГО</th>}
                   <th style={{ ...h2, ...sep }}>Себест.</th><th style={h2}>100%</th>
                   {bAcc.map((a: any, i: number) => <th key={a.id} style={{ ...h2, ...(i === 0 ? sep : {}) }} title={a.name}>{short(a.name)}</th>)}
@@ -341,7 +347,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                   <td style={{ ...c, color: x.retM ? COLORS.primaryDark : COLORS.textLight }}>{x.retM ? withAcc(x.retM, x.retm) : '—'}</td>
                   {mAcc.map((a: any, i: number) => <td key={a.id} style={{ ...c, ...(i === 0 ? sep : {}), color: neg(x.money?.[a.id] || 0) }}>{x.money?.[a.id] ? m(x.money[a.id]) : '—'}</td>)}
                   <td style={{ ...c, ...(mAcc.length ? {} : sep), fontWeight: 800, color: neg(x.itog || 0) }}>{m(x.itog || 0)}</td>
-                  <td style={{ ...c, ...sep, fontWeight: 700 }}>{x.incT ? withAcc(x.incT, x.inc) : '—'}</td>
+                  <td style={{ ...c, ...sep, fontWeight: 700 }}>{x.incT ? incCell(x) : '—'}</td>
                   {hasHqIn && <td style={c}>{x.hqinT ? withAcc(x.hqinT, x.hqin) : '—'}</td>}
                   <td style={{ ...c, ...sep, ...dim }}>{m(d.cost)}</td>
                   <td style={{ ...c, color: (d.margin || 0) < 0 ? COLORS.primaryDark : '#2e8a5e' }}>{d.margin ? m(d.margin) : '—'}</td>
@@ -375,7 +381,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
             </table>
             </div>
             <div style={{ padding: '3px 10px', fontSize: 10.5, color: COLORS.textLight, borderTop: `1px solid ${COLORS.borderLight}`, lineHeight: 1.35 }}>
-              <b>Отпуск</b> = продажа + долг − возврат · <b>✓</b>: касса − возврат деньгами + долг = отпуск · <b>Денежная часть</b> = оплата долга + касса − ЗП − расходы − возврат{hasBuy ? ' − приход' : ''} · буква после суммы — счёт: {accts.map((a: any) => `${short(a.name).slice(0, 1)} — ${a.name}`).join(', ')} · * не из Excel · <b>Инкассация</b> — сколько сдано головному за день: денежная часть − сдано{hasHqIn ? ' + от ГО' : ''} = прирост остатка
+              <b>Отпуск</b> = продажа + долг − возврат · <b>✓</b>: касса − возврат деньгами + долг = отпуск · <b>Денежная часть</b> = оплата долга + касса − ЗП − расходы − возврат{hasBuy ? ' − приход' : ''} · буква после суммы — счёт: {accts.map((a: any) => `${short(a.name).slice(0, 1)} — ${a.name}`).join(', ')} · * не из Excel · <b>Инкассация</b> — сколько сдано головному за день, буква после стрелки — счёт головного, куда пришли деньги (→Б — его банковский счёт): денежная часть − сдано{hasHqIn ? ' + от ГО' : ''} = прирост остатка
             </div>
           </div>
         }
