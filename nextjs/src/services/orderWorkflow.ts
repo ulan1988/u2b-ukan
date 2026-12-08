@@ -209,6 +209,15 @@ export async function dispatchAction(id: string, action: string, actor: Session 
   if (action === 'invoice') {
     const { postOrderInvoice } = await import('./invoice.service')
     try { const { releaseCard } = await import('./reserve.service'); await releaseCard(id) } catch {}
+    // Карточка с пометкой «долг к головному» проводится ЦЕПОЧКОЙ и отсюда тоже — не обычной расходной на заказчика.
+    const [card] = await repo.getOrder(id)
+    if (card && (card as any).pendingDebtHead && card.kind !== 'purchase' && !card.linkedDocId) {
+      const { payCard } = await import('./cashier.service')
+      const pr: any = await payCard(id, { cash: 0, kaspi: 0, qr: 0, change: 0, changeFrom: '', finalize: true, chainRequired: true } as any, actor)
+      if (!pr?.ok) return { ok: false as const, error: pr?.error || 'Не удалось провести цепочку' }
+      await repo.updateOrder(id, { pendingDebtHead: false } as any)
+      return { ok: true as const }
+    }
     const r = await postOrderInvoice(id, actor)
     return r.ok ? { ok: true as const } : { ok: false as const, error: r.error }
   }

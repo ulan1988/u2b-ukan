@@ -138,7 +138,7 @@ export async function sendToHq(cardId: string, actor?: Session | null, date?: st
 
   // 1–3. Провести цепочку (без оплаты: весь итог — долг заказчика головному).
   const { payCard } = await import('./cashier.service')
-  const paid = await payCard(cardId, { cash: 0, kaspi: 0, qr: 0, change: 0, changeFrom: '', finalize: true, date } as any, actor)
+  const paid = await payCard(cardId, { cash: 0, kaspi: 0, qr: 0, change: 0, changeFrom: '', finalize: true, date, chainRequired: true } as any, actor)
   if (!paid || (paid as any).ok === false) return { ok: false as const, error: (paid as any)?.error || 'Не удалось провести цепочку' }
 
   // Карточка мастера закрыта: товар ушёл головному, у мастера он больше не числится.

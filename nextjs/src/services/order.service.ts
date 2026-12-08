@@ -671,8 +671,14 @@ export async function setPositions(cardId: string, posId: string | undefined, st
         try {
           await repo.updateOrder(cardId, { delivered: deliveredAt, pendingDebtHead: false } as any)
           const { payCard } = await import('./cashier.service')
-          const r = await payCard(cardId, { cash: 0, kaspi: 0, qr: 0, change: 0, changeFrom: '', finalize: true, date: wd } as any, actor)
+          const r: any = await payCard(cardId, { cash: 0, kaspi: 0, qr: 0, change: 0, changeFrom: '', finalize: true, date: wd, chainRequired: true } as any, actor)
           posted = !!(r && r.ok)
+          // Цепочка не прошла (нет цен и т.п.) — пометку возвращаем: иначе «Провести» из «К учёту» выписал бы
+          // обычную расходную прямо на заказчика, минуя головного.
+          if (!posted) {
+            await repo.updateOrder(cardId, { pendingDebtHead: true } as any)
+            await repo.insertHistory({ cardId, action: 'chainFail', detail: `⚠ Цепочка «долг к головному» не проведена: ${r?.error || 'ошибка проводки'}`, userName: actor?.name || 'Система' })
+          }
         } catch (e) { console.error('deliver chain', cardId, e) }
       } else {
         try { const { postOrderInvoice } = await import('./invoice.service'); const r = await postOrderInvoice(cardId, actor, wd); posted = !!(r && r.ok) } catch (e) { console.error('deliver post', cardId, e) }

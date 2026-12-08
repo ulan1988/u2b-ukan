@@ -103,7 +103,9 @@ function stampOf(date?: string): Date {
   return new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds())
 }
 
-export interface PayInput { cash?: number; kaspi?: number; qr?: number; change?: number; changeFrom?: string; localDebt?: boolean; markOnly?: boolean; finalize?: boolean; date?: string }
+// chainRequired — карточку ведут в долг к головному («К Адал Строй 2», доставка помеченной карточки):
+// без цен (сумма 0) цепочка не встаёт, поэтому такую карточку не проводим вовсе (см. ниже).
+export interface PayInput { cash?: number; kaspi?: number; qr?: number; change?: number; changeFrom?: string; localDebt?: boolean; markOnly?: boolean; finalize?: boolean; date?: string; chainRequired?: boolean }
 
 export async function payCard(cardId: string, p: PayInput, actor?: Session | null) {
   const [order] = await repo.getOrder(cardId)
@@ -131,6 +133,16 @@ export async function payCard(cardId: string, p: PayInput, actor?: Session | nul
   const positions = await repo.positionsByCard(cardId)
   if (!positions.length) return { ok: false as const, error: 'Нет позиций' }
   const orgKind = await orgKindOf(order.orgId)
+  // ДОЛГ К ГОЛОВНОМУ БЕЗ ЦЕН НЕ ПРОВОДИМ (07.12.2026: ЗК-225-021226 и ЗК-242-061226). Цепочка встаёт только
+  // при долге > 0. У карточки с ценами 0 итог 0 → цепочка молча не вставала: выписывалась обычная расходная
+  // прямо на заказчика на 0 ₸, у головного не было ни приходной, ни расходной, его заявка-основание навсегда
+  // оставалась «В ожидании», а в журнал писалось «Отправлено в Адал Строй 2». Проверяем ДО выпуска на склад.
+  if (p.chainRequired && orgKind === 'producer_seller') {
+    const { lineAmount: la } = await import('../lib/lineAmount')
+    const sum = positions.reduce((s: number, x: any) => s + la({ name: x.name1c || x.oral, qty: x.qty, price: x.price, widthCm: x.widthCm }), 0)
+    const net = Math.round((sum - Math.max(0, Math.min(Number((order as any).discountSum) || 0, sum))) * 100) / 100
+    if (!(net > 0)) return { ok: false as const, error: 'В карточке нет цен (сумма 0 ₸). Впишите цены позиций — без них долг к «Адал Строй 2» не оформится' }
+  }
   // Производственный цикл (только у филиала-производителя): изделия должны быть в базе (товар
   // на складе). Если у позиции нет product_id — вносим в базу (товар + выпуск на склад), затем
   // продаём. У магазина-продавца производства нет: товар берётся из номенклатуры, а позиции без

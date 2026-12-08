@@ -301,7 +301,13 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   const ddmm = (d: string) => { const [y, m, dd] = (d || '').split('-'); return y ? dd + '.' + m : d }
   function pickWorkDate(d: string) { const v = d || localDay(); setWorkDate(v); setChecksDay(v); setRepayDate(v) }
 
-  const load = useCallback(async () => { setChecks(await branchOrders(user.id)) }, [user.id])
+  // Чеки — только карточки СВОЕЙ организации. Список кабинета с 01.12.2026 отдаёт ещё и собственные заказы магазина
+  // головному (они в книге головного) — в журнале чеков они вставали «чеком в долг» с кнопкой «Погасить» и
+  // завышали итог дня (ПР-0179-071226 на 294 000). Такие заказы живут во вкладке «📦 Заказ».
+  const load = useCallback(async () => {
+    const all = await branchOrders(user.id)
+    setChecks((Array.isArray(all) ? all : []).filter((o: any) => !o.orgId || o.orgId === user.orgId))
+  }, [user.id, user.orgId])
   // Прочий доход (деньги без товара) живёт не в накладных, а в платежах — тянем отдельно.
   const loadOi = useCallback(() => {
     otherIncomeDay(checksDay, user.id)
