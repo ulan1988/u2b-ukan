@@ -39,6 +39,15 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
   const projectId = (o as any).specProjectId || null
   const transitAgent = (o as any).transitAgent || ''
 
+  // ЗАЯВКА ГОЛОВНОГО, КОТОРУЮ ВЫПОЛНИЛ ФИЛИАЛ-ПРОИЗВОДИТЕЛЬ: сначала приход от него (см. postSupplyForCard, branchOnly).
+  if (!isPurchase) {
+    try { await postSupplyForCard(cardId, acceptDate, actor, { branchOnly: true }) }
+    catch (e: any) {
+      console.error('branch supply', cardId, e)
+      await orderRepo.insertHistory({ cardId, action: 'chainFail', detail: `⚠ Приход от филиала не проведён: ${e?.message || 'ошибка'}`, userName: actor?.name || 'Система' })
+    }
+  }
+
   // ── ПОПОЗИЦИОННЫЙ ТРАНЗИТ (сквозная строка) ──────────────────────────────────────
   // Флаг на позиции `transit` (или на всей карточке `o.transit` = «все строки сквозные»).
   // Сквозные строки идут МИМО склада: у продажи — заказчику расходная (реальный долг, склад
@@ -280,13 +289,68 @@ async function ensureVariantProduct(name: string, orgId?: string, cost = 0): Pro
 // Сегодняшние карточки сюда не заходят — у них прежний маршрут: автозакуп → логист → доставка.
 // СКВОЗНЫЕ строки пропускаем: у них обе накладные делает postOrderInvoice БЕЗ склада —
 // только деньги и долги (drop-ship), и второй приход был бы дублем.
-export async function postSupplyForCard(cardId: string, date: string, actor?: Session | null) {
+// ФИЛИАЛ ВЫПОЛНИЛ ЗАЯВКУ ГОЛОВНОГО — ОН ТОЖЕ ПРОДАЛ ГОЛОВНОМУ (слово владельца 08.12.2026: «Нипа тоже продаёт
+// головному — это постепенный расчёт: он нам отправляет материал, а мы постепенно оплачиваем, выполняя заказы.
+// Тоже расход от себя у Нипы, приход головного от Нипы, и уменьшается его долг перед головным»).
+// Заявка кабинета головному (Кристалл заказал «Комплектующие») по правилу категории получает поставщиком
+// филиал-производителя и уходит мастеру. Раньше при её доставке выписывался ТОЛЬКО расход заказчику: у головного
+// товар уходил в минус, у Нипы оставался на складе, её долг не уменьшался (ПР-0136-281126 и ПР-0180-071226 —
+// приход проведён руками). Теперь домино одно: проводка заявки сама выписывает приход головного от филиала
+// (и зеркальную расходную у филиала), следом — расход заказчику.
+// Берём только строки, где поставщик — мост на орг-производителя, и только те, под которые НЕТ живого закупа
+// автозакупа (там приход даёт сам закуп ЗП). Цена — прайс ФИЛИАЛА по типу цены его моста на головного
+// (у Нипы «спец»: J 400, H 900, углы 550; цвет ищется по базовому товару), нет цены — закуп из карточки товара.
+export async function branchSupplyRows(o: any, rows: any[]): Promise<{ rows: any[]; price: Map<string, number> }> {
+  const none = { rows: [] as any[], price: new Map<string, number>() }
+  const { sqlClient } = await import('../lib/db')
+  const [own] = await sqlClient`select kind from organizations where id = ${o.orgId}` as unknown as Array<{ kind: string }>
+  if (own?.kind !== 'hq') return none
+  const sids = Array.from(new Set(rows.map((p: any) => String(p.supplierId))))
+  if (!sids.length) return none
+  const prod = await sqlClient`select c.id::text id, g.id::text org from contragents c join organizations g on g.id = c.org_ref_id
+    where c.id = any(${sids}) and g.kind = 'producer_seller' and g.id <> ${o.orgId}` as unknown as Array<{ id: string; org: string }>
+  if (!prod.length) return none
+  const orgOf = new Map(prod.map(x => [x.id, x.org]))
+  // товары, под которые оформлен живой закуп — их приход придёт закупом
+  const nrm = (s: any) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е')
+  const covered = new Set((await sqlClient`select pl.product from procurement_links pl join orders po on po.id = pl.purchase_card_id
+    where pl.sale_card_id = ${o.id} and coalesce(po.is_cancelled, false) = false` as unknown as Array<{ product: string }>).map(x => nrm(x.product)))
+  const mine = rows.filter((p: any) => orgOf.has(String(p.supplierId)) && !covered.has(nrm(p.name1c || p.oral)))
+  if (!mine.length) return none
+  const { priceForClient } = await import('../lib/lineAmount')
+  const price = new Map<string, number>()
+  for (const org of Array.from(new Set(mine.map((p: any) => orgOf.get(String(p.supplierId)) as string)))) {
+    const [bridge] = await sqlClient`select coalesce(price_type, 'retail') pt from contragents where org_id = ${org} and org_ref_id = ${o.orgId} and coalesce(archived, false) = false limit 1` as unknown as Array<{ pt: string }>
+    const list = (await sqlClient`select p.name, x.price_retail::float "priceRetail", x.price_opt::float "priceOpt", x.price_spec::float "priceSpec"
+      from product_prices x join products p on p.id = x.product_id where x.org_id = ${org}` as unknown as any[])
+      .map(x => ({ ...x, key: nrm(x.name), val: priceForClient(x, bridge?.pt || 'retail') })).filter(x => x.val > 0)
+      .sort((a, b) => b.key.length - a.key.length)   // самый длинный базовый товар — первым
+    for (const p of mine.filter((x: any) => orgOf.get(String(x.supplierId)) === org)) {
+      const n = nrm(p.name1c || p.oral)
+      const hit = list.find(x => x.key === n) || list.find(x => n.startsWith(x.key + ' '))
+      if (hit) price.set(String(p.id), hit.val)
+    }
+  }
+  return { rows: mine, price }
+}
+
+export async function postSupplyForCard(cardId: string, date: string, actor?: Session | null, opts?: { branchOnly?: boolean }) {
+  const branchOnly = !!opts?.branchOnly
   const [o] = await orderRepo.getOrder(cardId)
   if (!o || o.kind !== 'sale' || o.linkedDocId) return { ok: false as const, skipped: true }
+  // Дочь прямого заказа (ПРД): её товар пришёл приходной матери-закупа.
+  // Карточка-основание «выполнено филиалом» (branch_done): её приход уже дала цепочка «долг к головному».
+  if (branchOnly && ((o as any).parentCardId || (o as any).source === 'branch_done')) return { ok: true as const, numbers: [] as string[] }
   const positions = await orderRepo.positionsByCard(cardId)
   await ensureProductIdsByName(positions, o.orgId)
   const cardTransit = !!(o as any).transit
-  const rows = positions.filter((p: any) => p.productId && p.supplierId && !(cardTransit || p.transit))
+  let rows = positions.filter((p: any) => p.productId && p.supplierId && !(cardTransit || p.transit))
+  // Только строки, где поставщик — наш филиал-производитель, и только без своего закупа (ЗП автозакупа даёт приход сам).
+  let branchPrice: Map<string, number> | null = null
+  if (branchOnly) {
+    const b = await branchSupplyRows(o, rows)
+    rows = b.rows; branchPrice = b.price
+  }
   if (!rows.length) return { ok: true as const, numbers: [] as string[] }
   const wh = await refsRepo.centralWarehouse(o.orgId)
   if (!wh) return { ok: false as const, error: 'Не найден склад' }
@@ -295,7 +359,10 @@ export async function postSupplyForCard(cardId: string, date: string, actor?: Se
   const pin = new Map<string, number>()
   for (const r of (await sqlClient`select id::text id, coalesce(price_in,0)::float p from products where id = any(${ids})` as unknown as Array<any>)) pin.set(r.id, Number(r.p) || 0)
   // Цена прихода: «закуп» строки → закуп из карточки товара → цена продажи (чтобы не принять за 0).
-  const costOf = (p: any) => Number(p.costPrice) || pin.get(String(p.productId)) || Number(p.price) || 0
+  // У филиала — ЕГО цена головному (прайс филиала по типу цены моста), иначе закуп из карточки товара.
+  const costOf = (p: any) => branchPrice
+    ? (branchPrice.get(String(p.id)) || pin.get(String(p.productId)) || Number(p.costPrice) || Number(p.price) || 0)
+    : (Number(p.costPrice) || pin.get(String(p.productId)) || Number(p.price) || 0)
   const projectId = (o as any).specProjectId || null
   const bySup = new Map<string, any[]>()
   for (const p of rows) { const sid = String(p.supplierId); const a = bySup.get(sid) || []; a.push(p); bySup.set(sid, a) }
@@ -303,8 +370,10 @@ export async function postSupplyForCard(cardId: string, date: string, actor?: Se
   for (const [sid, ps] of Array.from(bySup.entries())) {
     // Поставщик — наш склад: товар уже лежит у нас, приход не нужен (расходная спишет его со склада).
     { const own = await ownWarehouseOf(sid); if (own && own.whId === String(wh.id)) continue }
+    // приход от этого поставщика по карточке уже есть (задний день, повторная отметка) — второй не выписываем
+    if (branchOnly && (await sqlClient`select 1 from documents where source_order_id = ${o.id} and org_id = ${o.orgId} and type = 'purchase' and status <> 'cancelled' and contragent_id = ${sid} limit 1` as unknown as any[]).length) continue
     const lines = ps.map((p: any) => ({ productId: p.productId as string, qty: Number(p.qty), price: costOf(p), unit: p.unit || 'шт', sourcePosId: p.id, name: p.name1c || p.oral, widthCm: p.widthCm }))
-    const d: any = await docSvc.createPurchase({ orgId: o.orgId, contragentId: sid, warehouseId: wh.id, lines, date, sourceOrderId: o.id, projectId, comment: `Приход от поставщика (задним числом) · ${o.id}` } as any)
+    const d: any = await docSvc.createPurchase({ orgId: o.orgId, contragentId: sid, warehouseId: wh.id, lines, date, sourceOrderId: o.id, projectId, comment: branchOnly ? `Приход от филиала · заявка ${o.id}` : `Приход от поставщика (задним числом) · ${o.id}` } as any)
     numbers.push(d.number)
     // Поставщик — другая наша орг (мост): у неё этим же днём расходная нам.
     try {
@@ -321,6 +390,7 @@ export async function postSupplyForCard(cardId: string, date: string, actor?: Se
       }
     } catch (e) { console.error('supply mirror', cardId, e) }
   }
-  await orderRepo.insertHistory({ cardId, action: 'invoice', detail: `Приход от поставщика (задним числом): ${numbers.join(', ')}`, userName: actor?.name || 'Система' })
+  if (branchOnly && !numbers.length) return { ok: true as const, numbers }
+  await orderRepo.insertHistory({ cardId, action: 'invoice', detail: `${branchOnly ? 'Приход от филиала (он продал головному)' : 'Приход от поставщика (задним числом)'}: ${numbers.join(', ')}`, userName: actor?.name || 'Система' })
   return { ok: true as const, numbers }
 }

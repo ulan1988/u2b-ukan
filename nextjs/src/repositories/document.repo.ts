@@ -110,7 +110,9 @@ export async function purchaseDocsOfSaleCard(saleCardId: string): Promise<string
     select d.id::text id from documents d
     where d.type = 'purchase' and d.status <> 'cancelled' and d.source_order_id in (
       select o.parent_card_id from orders o where o.id = ${saleCardId} and o.parent_card_id is not null
-      union select pl.purchase_card_id from procurement_links pl where pl.sale_card_id = ${saleCardId})` as unknown as Array<{ id: string }>
+      union select pl.purchase_card_id from procurement_links pl where pl.sale_card_id = ${saleCardId}
+      -- приход от филиала под самой заявкой (он продал головному) — партия той же сделки
+      union select ${saleCardId}::text where d.org_id = (select o2.org_id from orders o2 where o2.id = ${saleCardId}))` as unknown as Array<{ id: string }>
   return rows.map(r => r.id)
 }
 
