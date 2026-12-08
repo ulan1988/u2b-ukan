@@ -4,6 +4,7 @@
 // (см ÷ 125 = листов). «Выполнено» → карточка уходит из стола обратно в «Заказы на
 // производство» (готова к логисту). Прямой заказ (без карточки) — «Создать карточку».
 import { useState, useRef, useEffect } from 'react'
+import { confirmSimilar } from '@/lib/similarAsk'
 import ContragentPicker from '@/components/ContragentPicker'
 import NomInline from '@/components/NomInline'
 import NomPicker, { PickedPos } from '@/components/NomPicker'
@@ -229,6 +230,8 @@ export default function ProductionWorkbench({ order, uid, hqOrgId, contragents, 
         // ДОЛГ К ГОЛОВНОМУ уходит ОДНИМ запросом с карточкой (debtHead): карточка заднего дня
         // проводится сразу внутри createOrder, и пометка отдельным updateCard опаздывала —
         // расходная выписывалась прямо на заказчика, цепочка в головной не поднималась.
+        // похожая карточка этого заказчика уже есть — спросить, прежде чем заводить вторую
+        if (!(await confirmSimilar({ kind: 'sale', contactId: cid || undefined, uid, positions: positions.map((p: any) => ({ name: p.name1c, qty: Number(p.qty) })) }))) { setBusy(false); return }
         const res: any = await createClientOrder({ comment: note.trim() || 'Прямой заказ на производство', prodOrder: true, contactId: cid, specProjectId: specProjectId || undefined, positions, date: workDate, debtHead: debtHq }, uid)
         if (res?.ok && res.data?.id) {
           // Если приём не прошёл — карточка осталась с пустым prod_phase. Она видна во вкладке

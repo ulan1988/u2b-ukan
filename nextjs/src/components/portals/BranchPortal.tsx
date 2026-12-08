@@ -3,6 +3,7 @@
 // карточки (позиции/история/чат), действия филиала (Принял/К логисту/Вернуть),
 // правка кол-ва, добавление из каталога (NomPicker). Адаптировано под модель u2b.
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { confirmSimilar } from '@/lib/similarAsk'
 import { cardProgress, fmtCreated } from '@/lib/adminFmt'
 import { RalDot, extractRal, ralOrdered } from '@/lib/ral'
 import { itemName } from '@/lib/itemName'
@@ -423,6 +424,8 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
     setNewLoading(true)
     try {
       const positions = catalogPos.map(p => ({ name1c: p.name1c || p.oral, oral: p.oral, qty: p.qty, unit: p.unit, widthCm: p.widthCm }))
+      // похожая заявка уже есть — спросить, прежде чем отправлять вторую
+      if (!(await confirmSimilar({ kind: 'sale', contactId: behalf || undefined, uid: user.id, positions: positions.map(p => ({ name: p.name1c, qty: Number(p.qty) })) }))) return
       const r = await createClientOrder({ comment: newText, positions, contactId: behalf || undefined }, user.id)
       if (r.ok) { setNewDone({ id: r.data.id }); setNewTo(''); setNewText(''); setCatalogPos([]); setBehalf(''); load() }
       else showMsg('⚠ ' + (r.error || 'Не удалось отправить заявку'))

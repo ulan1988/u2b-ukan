@@ -2,6 +2,7 @@
 // Кабинет заказчика — портирован из Улкана 1:1. Вкладки: Мои заявки / Новая заявка /
 // 💰 Финансы / Уведомления. Правка кол-ва, добавление из каталога (NomPicker), чат.
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { confirmSimilar } from '@/lib/similarAsk'
 import { COLORS } from '@/lib/colors'
 import { cardProgress } from '@/lib/adminFmt'
 import { RalDot, extractRal } from '@/lib/ral'
@@ -184,6 +185,8 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
     setNewLoading(true)
     try {
       const positions = catalogPos.map(p => ({ name1c: p.name1c || p.oral, oral: p.oral, qty: p.qty, unit: p.unit, widthCm: p.widthCm }))
+      // похожая заявка уже есть — спросить, прежде чем отправлять вторую
+      if (!(await confirmSimilar({ kind: 'sale', contactId: behalf || undefined, uid: user.id, positions: positions.map(p => ({ name: p.name1c, qty: Number(p.qty) })) }))) return
       // uid при просмотре-как (админ смотрит кабинет клиента) — иначе заявка создаётся от админа,
       // заказчик (contactId=контрагент кабинета) теряется и заказ не виден клиенту.
       // target: 'head' = Берик (головной), 'producer' = Листогиб (Нипа, прямо на производство).

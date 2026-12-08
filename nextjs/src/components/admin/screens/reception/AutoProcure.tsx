@@ -1,6 +1,7 @@
 'use client'
 // Автозакуп: сводка потребности новых продаж по товару → в черновик закупа одной кнопкой.
 import { Fragment, useEffect, useState } from 'react'
+import { confirmProcure } from '@/lib/similarAsk'
 import { RalDot, extractRal } from '@/lib/ral'
 import { demandSummary, stage, dropDemand } from '@/lib/api/procurement'
 
@@ -28,6 +29,8 @@ export default function AutoProcure({ orgId, onReload, toast }: { orgId: string;
   async function toBuy() {
     const src = chosen.length ? chosen : rows
     if (!src.length) { toast('Нет товаров для закупа'); return }
+    // позиции, которые уже ушли мастеру филиала самой заявкой, — спросить, прежде чем заказывать их второй раз
+    if (!(await confirmProcure(src.flatMap((it: any) => (it.rows || []).flatMap((x: any) => x.posIds || []))))) return
     setBusy(true)
     const r: any = await stage(src.map((it: any) => ({
       ...it, price: Number(buyOf(it)) || 0,

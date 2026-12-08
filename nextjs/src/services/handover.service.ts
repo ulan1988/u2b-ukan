@@ -49,7 +49,8 @@ export async function ensureHqBranchOrder(
     await stampRoot(String(existing.id))
     const needFinalize = !(existing as any).linkedDocId && !!hqOut
     if (needFinalize) {
-      const tsF = date && /^d{4}-d{2}-d{2}$/.test(date)
+      // (08.12.2026: в шаблоне даты были потеряны обратные слэши — заявка, доведённая задним числом, получала сегодняшний день)
+      const tsF = date && /^\d{4}-\d{2}-\d{2}$/.test(date)
         ? (() => { const n = new Date(); const [y, m, dd] = date.split("-").map(Number); return new Date(y, m - 1, dd, n.getHours(), n.getMinutes(), n.getSeconds()) })()
         : new Date()
       // Цены/кол-во у ГО свои (прайс головного) — переписываем позиции карточки по расходной ГО.

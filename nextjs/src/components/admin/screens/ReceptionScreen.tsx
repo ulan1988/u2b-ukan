@@ -4,6 +4,7 @@
 // экран лишь фильтрует по screen/block/status и вызывает действия. Подкомпоненты и
 // общий UI вынесены в ./reception/*.
 import { useEffect, useState, useRef } from 'react'
+import { confirmSimilar } from '@/lib/similarAsk'
 import { createPortal } from 'react-dom'
 import NomInline from '@/components/NomInline'
 import ContragentPicker from '@/components/ContragentPicker'
@@ -270,6 +271,8 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
     if (direct) { body.kind = 'purchase'; body.directOrder = true; body.screen = 'outgoing'; body.block = ''; body.isDraft = false }
     if (kind === 'sale') { body.contactId = contactId || undefined; body.fromName = client?.name || '' }
     else body.fromName = 'Центр-Склад'
+    // похожая карточка уже есть (совпадает 80% позиций и больше) — спросить, прежде чем заводить вторую
+    if (!asDraft && !(await confirmSimilar({ kind: body.kind, orgId, contactId: body.contactId, positions: positions.map((p: any) => ({ name: p.name1c, qty: p.qty })) }))) { setBusy(false); return }
     const r: any = await createOrder(body)
     setBusy(false)
     if (r.id || r.ok) { setOpen(false); setContactId(''); setSpecId(''); setPhone(''); setDeadline(''); setComment(''); setTransit(false); setTransitAgent(''); setRows([emptyPos()]); onReload(); toast(asDraft ? 'Черновик сохранён' : 'Отправлено') }

@@ -224,6 +224,8 @@ export async function editCheck(body: {
   return { ok: r.ok, error: r.error as string | undefined, number: r.data?.number as string | undefined, total: r.data?.total as number | undefined, debt: r.data?.debt as number | undefined }
 }
 // Кабинет мастера: отправить выполненный заказ сразу головному (цепочка накладных, без логиста).
+// «Похожая карточка уже есть» — проверка перед созданием (только чтение). { similar } или { atMaster } (автозакуп).
+export const similarCards = (body: { kind?: 'sale' | 'purchase'; positions?: { name: string; qty: number }[]; contactId?: string; orgId?: string; uid?: string; posIds?: string[] }) => post('/api/orders/similar', body)
 export const sendToHq = (cardId: string, date?: string) => post(`/api/orders/${cardId}/tohq`, date ? { date } : {})
 
 // «Прочий доход»: деньги без товара (приход по счетам). Делёж по умолчанию 60/40 с головным,
