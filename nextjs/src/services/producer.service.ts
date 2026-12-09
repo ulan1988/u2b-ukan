@@ -184,7 +184,10 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
     consumed = await consumeForCut(prodOrgId, made)   // лист — со склада материала ПРОИЗВОДИТЕЛЯ
   } catch { /* нехватка листов не должна ронять выпуск */ }
 
-  const doc = await createProduction({ orgId: order.orgId, warehouseId: wh.id, inputs: [], outputs, date: date || undefined, comment: `Производство изделий · заявка ${cardId}` } as any)
+  // ДОКУМЕНТ ВЫПУСКА — В КНИГЕ ПРОИЗВОДИТЕЛЯ (слово владельца 09.12.2026: «оно должно выйти из листогиба Нипы»). Склад брался
+  // производителя, а документ и его движения писались на орг карточки: по заявке головного с поставщиком «Нипа листогиб»
+  // выпуск числился за головным (+ у него, − у Нипы после её расходной) — ПРЗ-0002-281126, ПРЗ-0003-071226.
+  const doc = await createProduction({ orgId: prodOrgId, warehouseId: wh.id, inputs: [], outputs, date: date || undefined, comment: `Производство изделий · заявка ${cardId}` } as any)
   const cut = consumed
     ? ` · листов: ${consumed.sheets}, обрезь: ${consumed.remnants}` + (consumed.shortfall ? `, не хватило: ${consumed.shortfall}` : '')
     : ''
