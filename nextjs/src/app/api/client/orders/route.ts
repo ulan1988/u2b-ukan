@@ -37,7 +37,18 @@ export async function POST(req: NextRequest) {
     const orgs = await refsRepo.listOrganizations() as any[]
     if (body?.target === 'producer') {
       const nipa = orgs.find(o => o.kind === 'producer_seller' && !o.archived)
-      if (nipa) { targetOrg = nipa.id; prodOrder = true; contactId = body.contactId || t.contragentId || undefined }
+      if (nipa) {
+        targetOrg = nipa.id; prodOrder = true
+        // ЗАКАЗЧИК НЕ ВЫБРАН — ЗАКАЗЧИК САМ КАБИНЕТ (слово владельца 09.12.2026: «это же кабинет магазина Кристалл, он же тут заказчик»).
+        // У кабинета без своего контрагента (касса магазина) берём мост головного на его орг — тот же, что у кнопки «Берику».
+        // Раньше «Листогибу» из кассы магазина отвечало «Выберите заказчика», хотя поле подписано «необязательно».
+        let own: string | undefined = t.contragentId || undefined
+        if (!body.contactId && !own) {
+          const hq = orgs.find(o => o.kind === 'hq')
+          if (hq && hq.id !== t.orgId) { const [bridge] = await contragentByOrgRef(hq.id, t.orgId); own = bridge?.id || undefined }
+        }
+        contactId = body.contactId || own || undefined
+      }
     } else {
       const hq = orgs.find(o => o.kind === 'hq')
       if (hq && hq.id !== t.orgId) {
