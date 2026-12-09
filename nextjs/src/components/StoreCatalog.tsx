@@ -11,7 +11,7 @@ import { extractRal, ralOrdered } from '@/lib/ral'
 import { matchWords } from '@/lib/search'
 import { cursorHere, cursorInRow } from '@/lib/smartCursor'
 import GutterScheme from '@/components/GutterScheme'
-import { useGutterScheme } from '@/lib/useGutterScheme'
+import { useGutterScheme, useKomplScheme } from '@/lib/useGutterScheme'
 
 const PRIMARY = '#d4613a', DARK = '#26231f'
 const norm = (s: string) => (s || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ')
@@ -111,6 +111,9 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
   const folders = useMemo(() => [...FOLDERS, ...extraFolders], [extraFolders])
   const activeFolder: any = folders.find(f => f.key === folder) || folders[0]
   const levels: string[] = (activeFolder as any).levels || []
+  // «Комплект.» тоже открывается СХЕМОЙ: H-профиль, J-профиль, внутренний и наружный угол; цвет — папками сверху.
+  // Изделие и остальные комплектующие — в списке (чипы «Изделие / J / H …» и «☰ список»).
+  const ks = useKomplScheme(products, !!activeFolder.build, color, setColor, q)
 
   const subRows = useMemo(() => {
     const rows: { level: number; field: string; vals: string[] }[] = []
@@ -262,8 +265,8 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
         {/* чипы комплектующих */}
         {activeFolder.build && (
           <div style={{ display: 'flex', gap: 6, padding: '7px 10px', background: '#faf8f5', borderBottom: '1px solid #efeae3', overflowX: 'auto' }}>
-            <button onClick={() => setKfilter('')} style={{ flexShrink: 0, border: kfilter === '' ? 'none' : '1.5px solid #e2ddd5', background: kfilter === '' ? DARK : '#fff', color: kfilter === '' ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: kfilter === '' ? 800 : 600 }}>все</button>
-            {KOMPLEKT_CHIPS.map(nm => { const on = kfilter === nm; return <button key={nm} onClick={() => setKfilter(on ? '' : nm)} style={{ flexShrink: 0, border: on ? 'none' : '1.5px solid #e2ddd5', background: on ? PRIMARY : '#fff', color: on ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 13px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, whiteSpace: 'nowrap' }}>{nm}</button> })}
+            <button onClick={() => { setKfilter(''); if (ks.show) ks.setScheme(false) }} style={{ flexShrink: 0, border: kfilter === '' && !ks.show ? 'none' : '1.5px solid #e2ddd5', background: kfilter === '' && !ks.show ? DARK : '#fff', color: kfilter === '' && !ks.show ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: kfilter === '' && !ks.show ? 800 : 600 }}>все</button>
+            {KOMPLEKT_CHIPS.map(nm => { const on = kfilter === nm && !ks.show; return <button key={nm} onClick={() => { if (ks.show) { setKfilter(nm); ks.setScheme(false) } else setKfilter(on ? '' : nm) }} style={{ flexShrink: 0, border: on ? 'none' : '1.5px solid #e2ddd5', background: on ? PRIMARY : '#fff', color: on ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 13px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, whiteSpace: 'nowrap' }}>{nm}</button> })}
           </div>
         )}
 
@@ -273,7 +276,13 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
             stockTag={orgId && showStock ? (p => <StockTag qty={stock[p.id]} unit={p.unit || 'шт'} />) : undefined} />
         )}
 
-        {!showScheme && (<>
+        {ks.show && ks.gFolder && (
+          <GutterScheme key="kompl" system={ks.sys} products={products} folder={ks.gFolder} folders={ks.folders} onFolder={ks.pick} onList={() => ks.setScheme(false)}
+            qtyOf={qtyOf} setQty={(p, qty) => upsert(p.name, { qty, unit: p.unit || 'шт' })}
+            stockTag={orgId && showStock ? (p => <StockTag qty={stock[p.id]} unit={p.unit || 'шт'} />) : undefined} />
+        )}
+
+        {!showScheme && !ks.show && (<>
         {/* цвета */}
         <div style={{ background: '#fff', padding: '9px 10px 10px', borderBottom: '1px solid #e6e2dc', display: 'flex', gap: 9, overflowX: 'auto' }}>
           <button onClick={() => setColor('')} title="Без фильтра по цвету" style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontFamily: 'inherit', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -296,6 +305,7 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px 6px' }}>
           <input ref={wide ? cursorHere : undefined} value={q} onChange={e => setQ(e.target.value)} placeholder="🔍 поиск по названию" style={{ flex: 1, padding: '9px 11px', borderRadius: 10, border: '1.5px solid #e6e2dc', background: '#fff', fontSize: 14, fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }} />
           <span style={{ fontSize: 11.5, color: '#a09889', whiteSpace: 'nowrap' }}>{list.length} поз.</span>
+          {activeFolder.build && ks.has && !ks.scheme && <button onClick={() => { setQ(''); setKfilter(''); setBuild(null); ks.setScheme(true) }} style={{ flexShrink: 0, border: 'none', background: PRIMARY, color: '#fff', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap' }}>🧩 схема</button>}
           {inGutter && !scheme && <button onClick={() => { setQ(''); setScheme(true) }} style={{ flexShrink: 0, border: 'none', background: PRIMARY, color: '#fff', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap' }}>🧩 схема</button>}
         </div>
 

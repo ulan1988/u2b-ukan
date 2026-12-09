@@ -39,7 +39,7 @@ export default function GutterScheme({ system, products, folder, folders, onFold
     let dead = false, made: GutterScene | null = null
     const host = hostRef.current; if (!host) return
     import('@/lib/gutter3d').then(m => m.createGutterScene(host, {
-      system: system.id, hide: system.hidden,
+      system: system.id, hide: system.hidden, free: !!system.flat,
       onPick: k => setSel(k),
       onSnap: k => {
         const r = rowsRef.current.find(x => x.part.id === k)
@@ -67,6 +67,7 @@ export default function GutterScheme({ system, products, folder, folders, onFold
   const curQty = cur?.product ? qtyOf(cur.product.name) : 0
   const total = rows.reduce((a, r) => a + (r.product && qtyOf(r.product.name) > 0 ? 1 : 0), 0)
   const tight = folders.length > 3   // четыре папки и больше — плашки компактнее, чтобы влезли в телефон
+  const many = folders.length > 5    // много папок (цвета комплектующих) — лента с прокруткой, плашки своей ширины
 
   const seg = (on: boolean): React.CSSProperties => ({ border: 'none', background: on ? '#fff' : 'transparent', color: on ? DARK : 'inherit', borderRadius: 8, padding: '6px 10px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: 800 })
   // Выбрали деталь — курсор в её количестве (только за компьютером: на телефоне клавиатура закрыла бы схему).
@@ -83,8 +84,10 @@ export default function GutterScheme({ system, products, folder, folders, onFold
     <div>
       {/* папки серии: RAL или класс */}
       <div style={{ display: 'flex', gap: tight ? 5 : 8, padding: '9px 12px 2px', alignItems: 'stretch' }}>
+        {/* папок много — лента прокручивается, а «☰ список» стоит на месте (на телефоне он не должен уезжать за край) */}
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', gap: tight ? 5 : 8, alignItems: 'stretch', overflowX: many ? 'auto' : undefined, padding: many ? '2px 2px 4px' : 0 }}>
         {folders.map(x => { const on = x.key === folder.key; return (
-          <button key={x.key} onClick={() => onFolder(x.key)} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: tight ? 'column' : 'row', alignItems: 'center', gap: tight ? 3 : 8, border: on ? `2px solid ${PRIMARY}` : '1.5px solid #e2ddd5', background: on ? '#fff7f3' : '#fff', borderRadius: 12, padding: tight ? '6px 3px' : '7px 8px', cursor: 'pointer', fontFamily: 'inherit', textAlign: tight ? 'center' : 'left' }}>
+          <button key={x.key} onClick={() => onFolder(x.key)} style={{ flex: many ? '0 0 auto' : 1, minWidth: many ? 62 : 0, display: 'flex', flexDirection: tight ? 'column' : 'row', alignItems: 'center', gap: tight ? 3 : 8, border: on ? `2px solid ${PRIMARY}` : '1.5px solid #e2ddd5', background: on ? '#fff7f3' : '#fff', borderRadius: 12, padding: tight ? '6px 3px' : '7px 8px', cursor: 'pointer', fontFamily: 'inherit', textAlign: tight ? 'center' : 'left' }}>
             <span style={{ width: tight ? 22 : 30, height: tight ? 22 : 30, borderRadius: tight ? 7 : 9, background: x.hex, boxShadow: 'inset 0 0 0 1px rgba(0,0,0,.18)', flexShrink: 0 }} />
             <span style={{ minWidth: 0, maxWidth: '100%' }}>
               <b style={{ display: 'block', fontSize: tight ? 12 : 14.5, fontWeight: 800, color: DARK, lineHeight: 1.1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{x.title}</b>
@@ -92,6 +95,7 @@ export default function GutterScheme({ system, products, folder, folders, onFold
             </span>
           </button>
         )})}
+        </div>
         <button onClick={onList} title="Показать списком" style={{ flexShrink: 0, border: '1.5px solid #e2ddd5', background: '#fff', borderRadius: 12, padding: tight ? '0 7px' : '0 11px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 700, color: '#5f5952' }}>☰<br />список</button>
       </div>
 
@@ -127,12 +131,12 @@ export default function GutterScheme({ system, products, folder, folders, onFold
         {err && <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, textAlign: 'center', fontSize: 13.5, fontWeight: 600 }}>{err}</div>}
         {ready && (
           <>
-            <div style={{ position: 'absolute', top: 8, left: 8, display: 'flex', gap: 2, padding: 3, borderRadius: 11, background: 'rgba(0,0,0,.28)', color: '#fff' }}>
+            {!system.flat && <div style={{ position: 'absolute', top: 8, left: 8, display: 'flex', gap: 2, padding: 3, borderRadius: 11, background: 'rgba(0,0,0,.28)', color: '#fff' }}>
               <button onClick={() => { setAssembled(false); sceneRef.current?.arrange(false) }} style={seg(!assembled)}>Разобрать</button>
               <button onClick={() => { setAssembled(true); sceneRef.current?.arrange(true) }} style={seg(assembled)}>Собрать</button>
-            </div>
+            </div>}
             <button onClick={() => sceneRef.current?.resetView()} title="Вернуть вид" style={{ position: 'absolute', top: 8, right: 8, border: 'none', background: 'rgba(0,0,0,.28)', color: '#fff', borderRadius: 11, padding: '9px 11px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: 800 }}>⟲ вид</button>
-            <div style={{ position: 'absolute', left: 10, right: 10, bottom: 7, fontSize: 11, opacity: 0.75, pointerEvents: 'none', textAlign: 'center' }}>{note || 'Деталь — тянуть и нажимать · пустое место — поворот · два пальца — ближе'}</div>
+            <div style={{ position: 'absolute', left: 10, right: 10, bottom: 7, fontSize: 11, opacity: 0.75, pointerEvents: 'none', textAlign: 'center' }}>{note || (system.flat ? 'Нажмите деталь — впишите количество · пустое место — поворот · два пальца — ближе' : 'Деталь — тянуть и нажимать · пустое место — поворот · два пальца — ближе')}</div>
           </>
         )}
       </div>

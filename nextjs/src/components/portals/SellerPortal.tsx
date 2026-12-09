@@ -14,7 +14,7 @@ import { fmtTime, fmtDateTime } from '@/lib/adminFmt'
 import StoreCatalog from '@/components/StoreCatalog'
 import { isBonusProduct } from '@/lib/catalogNav'
 import GutterScheme from '@/components/GutterScheme'
-import { useGutterScheme } from '@/lib/useGutterScheme'
+import { useGutterScheme, useKomplScheme } from '@/lib/useGutterScheme'
 import { type PickedPos } from '@/components/NomPicker'
 import ContragentPicker from '@/components/ContragentPicker'
 import { lineAmount, isIzdelie } from '@/lib/lineAmount'
@@ -534,6 +534,8 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   // Товары открытой папки: фильтр по цвету (RAL из имени) и поиску.
   const activeFolder: any = folders.find(f => f.key === folder) || folders[0]
   const levels: string[] = (activeFolder as any).levels || []
+  // «Комплект.» тоже открывается схемой (H-профиль, J-профиль, углы); цвет схемы = цвет каталога.
+  const ks = useKomplScheme(products, !!activeFolder.build, color, setColor, q)
   // Подпапки по уровням: чипы над цветами. Уровень i показывается, если родитель выбран
   // и есть >1 варианта (иначе выбирать нечего — не занимаем место).
   const subRows = useMemo(() => {
@@ -1327,10 +1329,10 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
           {/* быстрый фильтр Комплектующих — Изделие / J / H / углы (строгий порядок) */}
           {activeFolder.build && (
             <div style={{ display: 'flex', gap: 6, padding: '7px 10px', background: '#faf8f5', borderBottom: '1px solid #efeae3', overflowX: 'auto' }}>
-              <button onClick={() => setKfilter('')} style={{ flexShrink: 0, border: kfilter === '' ? 'none' : '1.5px solid #e2ddd5', background: kfilter === '' ? DARK : '#fff', color: kfilter === '' ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: kfilter === '' ? 800 : 600, whiteSpace: 'nowrap' }}>все</button>
+              <button onClick={() => { setKfilter(''); if (ks.show) ks.setScheme(false) }} style={{ flexShrink: 0, border: kfilter === '' && !ks.show ? 'none' : '1.5px solid #e2ddd5', background: kfilter === '' && !ks.show ? DARK : '#fff', color: kfilter === '' && !ks.show ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: kfilter === '' ? 800 : 600, whiteSpace: 'nowrap' }}>все</button>
               {KOMPLEKT_CHIPS.map(nm => {
-                const on = kfilter === nm
-                return <button key={nm} onClick={() => setKfilter(on ? '' : nm)} style={{ flexShrink: 0, border: on ? 'none' : '1.5px solid #e2ddd5', background: on ? PRIMARY : '#fff', color: on ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 13px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, whiteSpace: 'nowrap' }}>{nm}</button>
+                const on = kfilter === nm && !ks.show
+                return <button key={nm} onClick={() => { if (ks.show) { setKfilter(nm); ks.setScheme(false) } else setKfilter(on ? '' : nm) }} style={{ flexShrink: 0, border: on ? 'none' : '1.5px solid #e2ddd5', background: on ? PRIMARY : '#fff', color: on ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 13px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, whiteSpace: 'nowrap' }}>{nm}</button>
               })}
             </div>
           )}
@@ -1341,7 +1343,13 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
               stockTag={p => <StockTag qty={stock[p.id]} unit={p.unit || 'шт'} />} />
           )}
 
-          {!gs.showScheme && (<>
+          {ks.show && ks.gFolder && (
+            <GutterScheme key="kompl" system={ks.sys} products={products} folder={ks.gFolder} folders={ks.folders} onFolder={ks.pick} onList={() => ks.setScheme(false)}
+              qtyOf={name => (rows.find(r => r.name1c === name) || { qty: 0 }).qty || 0} setQty={(p, qty) => upsertKomplekt(p.komplBase || p, String(qty))}
+              stockTag={p => <StockTag qty={stock[p.id]} unit={p.unit || 'шт'} />} />
+          )}
+
+          {!gs.showScheme && !ks.show && (<>
           {/* цвет */}
           <div style={{ background: '#fff', padding: '9px 10px 10px', borderBottom: '1px solid #e6e2dc', display: 'flex', gap: 9, overflowX: 'auto' }}>
             {/* «без цвета» — сброс фильтра цвета: показать все товары папки (по умолчанию активно) */}
@@ -1373,6 +1381,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px 6px' }}>
             <input value={q} onChange={e => setQ(e.target.value)} placeholder="🔍 поиск по названию" style={{ flex: 1, padding: '9px 11px', borderRadius: 10, border: '1.5px solid #e6e2dc', background: '#fff', fontSize: 14, fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }} />
             <span style={{ fontSize: 11.5, color: '#a09889', whiteSpace: 'nowrap' }}>{list.length} поз.</span>
+            {activeFolder.build && ks.has && !ks.scheme && <button onClick={() => { setQ(''); setKfilter(''); setBuild(null); ks.setScheme(true) }} style={{ flexShrink: 0, border: 'none', background: PRIMARY, color: '#fff', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap' }}>🧩 схема</button>}
             {gs.inGutter && !gs.scheme && <button onClick={() => { setQ(''); gs.setScheme(true) }} style={{ flexShrink: 0, border: 'none', background: PRIMARY, color: '#fff', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap' }}>🧩 схема</button>}
           </div>
 

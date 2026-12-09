@@ -343,7 +343,7 @@ export default function CalcScreen({ orgId }: { orgId: string }) {
     fetch(`/api/products?orgId=${orgId}`).then(r => r.ok ? r.json() : []).then((d: any[]) => setProducts(Array.isArray(d) ? d : [])).catch(() => {})
   }
 
-  // 🧩 Схема водостока (Модерн бюджет / Дёке): количество с картинки пишется прямо в строки листа.
+  // 🧩 Схема (водосток: Модерн бюджет / Дёке; комплектующие листогиба): количество с картинки пишется прямо в строки листа.
   const [schemeOpen, setSchemeOpen] = useState(false)
   const gr = useGutterPanel(products)
   function schemeQty(p: any, qty: number) {
@@ -351,7 +351,7 @@ export default function CalcScreen({ orgId }: { orgId: string }) {
     if (i >= 0) next[i] = { ...next[i], qty }
     else {
       if (qty <= 0) return
-      const row = { id: uid(), name: (p.alias || '').trim() || p.name, name1c: p.name, productId: p.id, unit: p.unit || 'шт', qty, prices: applyRetail({}, Number(p.priceRetail) || 0) }
+      const row = { id: uid(), name: (p.alias || '').trim() || p.name, name1c: p.name, productId: p.komplBase ? p.komplVariantId : p.id, unit: p.unit || 'шт', qty, prices: applyRetail({}, Number(p.priceRetail) || 0) }
       const j = next.findIndex((r: any) => !String(r.name || '').trim())
       if (j >= 0) next[j] = { ...row, id: next[j].id || row.id }; else next.push(row)
     }
@@ -549,7 +549,7 @@ export default function CalcScreen({ orgId }: { orgId: string }) {
         extra={(() => {
           const n = (activeFolder ? filterProducts(products, activeFolder, sel, '', 60) : []).length
           return <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {gr.present.length > 0 && <button onClick={() => setSchemeOpen(v => !v)} title="Водосток схемой (Модерн бюджет, Дёке): нажал деталь — вписал количество" style={{ border: 'none', background: schemeOpen ? '#26231f' : '#d4613a', color: '#fff', borderRadius: 8, padding: '4px 10px', fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, whiteSpace: 'nowrap' }}>🧩 схема водостока</button>}
+            {gr.present.length > 0 && <button onClick={() => setSchemeOpen(v => !v)} title="Схемой: водосток (Модерн бюджет, Дёке) и комплектующие листогиба — нажал деталь, вписал количество" style={{ border: 'none', background: schemeOpen ? '#26231f' : '#d4613a', color: '#fff', borderRadius: 8, padding: '4px 10px', fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, whiteSpace: 'nowrap' }}>🧩 схема</button>}
             <button onClick={savePrices} title="Записать цены из листа в номенклатуру (розница этой орг) — потом подтянутся сами" style={{ border: '1px solid #cfeadd', background: '#eaf7f0', color: '#2e8a5e', borderRadius: 16, padding: '5px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 800, whiteSpace: 'nowrap' }}>💾 цены в номенклатуру</button>
             <button onClick={pullPrices} title="Подтянуть розничные цены из номенклатуры к строкам, где цена пустая" style={{ border: '1px solid #cdb6e2', background: '#f7f3fc', color: '#7a3aaa', borderRadius: 16, padding: '5px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 800, whiteSpace: 'nowrap' }}>💲 подтянуть цены</button>
             {pullMsg ? <span style={{ fontSize: 11.5, color: COLORS.textMuted, whiteSpace: 'nowrap' }}>{pullMsg}</span> : null}

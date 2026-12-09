@@ -1,5 +1,7 @@
 // 3D-схема водостока: две системы — «Модерн бюджет» (желоб 120×86, труба 76×102) и «Дёке»
 // (полукруглый желоб, круглая труба; три класса отличаются размером, для меню модель одна).
+// Третья схема — «Комплектующие» листогиба: H-профиль, J-профиль, внутренний и наружный угол
+// (сечения по чертежам adal-stroy.kz); собирать там нечего — детали лежат рядом.
 // Детали строятся кодом по размерам,
 // лежат разобранной схемой, каждую можно тащить пальцем — рядом со своим местом у желоба она
 // прищёлкивается. Подписи (наши алиасы) стоят рядом с деталью со стрелкой.
@@ -7,7 +9,7 @@
 // three.js грузится ТОЛЬКО здесь (динамический import) — в общий бандл каталога не попадает.
 
 export type GutterKind = string
-export type GutterSystemId = 'budget' | 'docke'
+export type GutterSystemId = 'budget' | 'docke' | 'kompl'
 export interface GutterLabel { text: string; qty?: number; off?: boolean }
 export interface GutterPalette { out: string; inn: string; line: string }
 export interface GutterScene {
@@ -19,7 +21,8 @@ export interface GutterScene {
   dispose(): void
 }
 // hide — детали, которых в меню нет: модель в движке остаётся, на схему просто не ставится
-interface Opts { system?: GutterSystemId; onPick: (k: GutterKind | null) => void; onSnap?: (k: GutterKind) => void; hide?: GutterKind[] }
+// free — детали ни к чему не прищёлкиваются (схема без сборки: каждая двигается сама)
+interface Opts { system?: GutterSystemId; onPick: (k: GutterKind | null) => void; onSnap?: (k: GutterKind) => void; hide?: GutterKind[]; free?: boolean }
 
 const ACCENT = '#e0744d', OK = '#2e8a5e'
 
@@ -169,7 +172,7 @@ export async function createGutterScene(host: HTMLElement, opts: Opts): Promise<
   type Def = Record<string, { g: any[][]; flip?: boolean }>
   //   деталь, место в сборке, поворот, сдвиг в разобранной схеме, подпись: сторона и доля вдоль края
   type Row = [GutterKind, number[], number[], number[], string, number?]
-  interface Sys { DEF: Def; LAYOUT: Row[]; thin: GutterKind[] }
+  interface Sys { DEF: Def; LAYOUT: Row[]; thin: GutterKind[]; view?: number[] }
 
   // ── «Модерн бюджет»: у каждой детали — список кусков [геометрия, одноцветная?]; flip — зеркало по длине
   function budget(): Sys {
@@ -268,7 +271,40 @@ export async function createGutterScene(host: HTMLElement, opts: Opts): Promise<
     return { DEF, LAYOUT, thin: ['dbr', 'dbrm', 'dclamp', 'dconn', 'dcap'] }
   }
 
-  const { DEF, LAYOUT, thin } = opts.system === 'docke' ? docke() : budget()
+  // ── «Комплектующие» (листогиб, металл 0,4 мм): лист согнут по ломаной сечения [[u,y],…] (мм) и вытянут
+  //    на длину вдоль z — торец смотрит на зрителя, по нему видно форму. Размеры — с чертежей владельца (09.12.2026).
+  function kompl(): Sys {
+    const KL = 220, gap = 1.6                              // gap — зазор между слоями сложенного вдвое листа
+    // seg — отрезок, по которому задаём лицо (крашеную сторону): оно смотрит ОТ точки ref
+    const bent = (pts: number[][], seg: number, ref: number[]) =>
+      faceOut(skin([-KL / 2, KL / 2].map(z => pts.map(q => [q[0], q[1], z])), false), seg * 2, new V3(ref[0], ref[1], 0))
+    // повернуть сечение вокруг точки c на угол a и поставить c в ноль
+    const turn = (pts: number[][], c: number[], a: number) => pts.map(q => { const x = q[0] - c[0], y = q[1] - c[1]; return [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)] })
+    // H-профиль: полки по 3 см, стенки 2 см, лицевая планка 5 см (2 + 1 + 2), планка сложена вдвое
+    const H = [[-35, 0], [-5, 0], [-5, 20 - gap], [-25, 20 - gap], [-25, 20], [25, 20], [25, 20 - gap], [5, 20 - gap], [5, 0], [35, 0]]
+    // J-профиль: дно 2 см, задняя стенка 4 см, передняя 2 см с подгибом внутрь. Лежит на задней стенке, как на фото:
+    // крашеный короб слева, серая (изнаночная) полка под крепёж — справа.
+    const J = turn([[-6.6, 13], [-8.4, 20], [-10, 0], [10, 0], [10, 40]], [0, 0], -PI / 2).map(q => [q[0], q[1] + 10])
+    // угол 4,5 × 4,5 см с подгибами по 1 см: у наружного краска снаружи, у внутреннего — внутри
+    const OUT = turn([[10, gap], [0, 0], [45, 0], [45, 45], [45 - gap, 35]], [45, 0], PI * 0.75)
+    const INN = turn([[10, -gap], [0, 0], [45, 0], [45, 45], [45 + gap, 35]], [45, 0], -PI / 4)
+    const DEF: Def = {
+      kh: { g: [[bent(H, 0, [-20, -60])]] },
+      kj: { g: [[bent(J, 2, [20, 10])]] },
+      kin: { g: [[bent(INN, 1, [0, -60])]] },      // «V»: крашеная сторона внутри, смотрит вверх
+      kout: { g: [[bent(OUT, 1, [0, -60])]] },     // «∧»: крашеная сторона снаружи
+    }
+    const Z = [0, 0, 0]
+    const LAYOUT: Row[] = [
+      ['kh', [-165, 0, 0], Z, Z, 't', 0.3],
+      ['kj', [-85, 0, 0], Z, Z, 'b', 0.3],
+      ['kin', [35, 0, 0], Z, Z, 't', 0.6],
+      ['kout', [165, 32, 0], Z, Z, 'b', 0.7],
+    ]
+    return { DEF, LAYOUT, thin: ['kh', 'kj', 'kin', 'kout'], view: [0.36, 0.42] }
+  }
+
+  const { DEF, LAYOUT, thin, view } = opts.system === 'docke' ? docke() : opts.system === 'kompl' ? kompl() : budget()
   const geos: any[] = []
   Object.values(DEF).forEach(d => d.g.forEach(it => { if (!geos.includes(it[0])) geos.push(it[0]) }))
   const edgeOf = new Map<any, any>()
@@ -330,7 +366,7 @@ export async function createGutterScene(host: HTMLElement, opts: Opts): Promise<
 
   // ── вид ─────────────────────────────────────────────────────────────────────
   // По умолчанию смотрим с лицевой стороны слева: наружный угол ближе, слив колена уходит вправо.
-  const VIEW0 = [0.34, 0.62]
+  const VIEW0 = view || [0.34, 0.62]
   let dist = 3000, zoom = 1, dirty = true, dead = false
   pivot.rotation.set(VIEW0[0], VIEW0[1], 0)
   const tmp = new V3()
@@ -382,6 +418,7 @@ export async function createGutterScene(host: HTMLElement, opts: Opts): Promise<
   const setNdc = (e: PointerEvent) => { const r = el.getBoundingClientRect(); ndc.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1) }
   const toScreen = (local: any) => { const r = el.getBoundingClientRect(), w = content.localToWorld(local.clone()).project(cam); return [(w.x + 1) / 2 * r.width, (1 - w.y) / 2 * r.height] }
   function moveTo(q: Inst, np: any) {
+    if (opts.free) { q.group.position.copy(np); return }
     if (q === anchor) {
       const d = np.clone().sub(q.group.position)
       INST.forEach(o => { if (o === q || o.attached) o.group.position.add(d) })

@@ -1,7 +1,8 @@
 // Детали водостока ↔ товары номенклатуры. Схема (lib/gutter3d) знает только вид детали, а какой это
 // товар в выбранной папке (RAL у «Модерн бюджет», класс у «Дёке») — решается здесь, по имени из
 // номенклатуры. Ничего не выдумываем: товара нет — деталь на схеме серая, количество в неё не вписать.
-import { extractRal, RAL_BY_CODE } from '@/lib/ral'
+import { extractRal, ralOrdered, RAL_BY_CODE } from '@/lib/ral'
+import { itemName } from '@/lib/itemName'
 import type { GutterKind, GutterPalette, GutterSystemId } from '@/lib/gutter3d'
 
 const norm = (s: string) => (s || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/x/g, 'х').replace(/\s+/g, ' ')
@@ -17,6 +18,7 @@ export interface GutterSystem {
   parts: GutterPart[]               // порядок = порядок строк под схемой
   hidden: GutterKind[]              // виды, убранные из меню (модель в движке остаётся)
   saveKey: string                   // где помним выбранную папку на устройстве
+  flat?: boolean                    // собирать нечего: детали лежат рядом, кнопок «Разобрать / Собрать» нет
   folders: (products: any[]) => GutterFolder[]
   product: (products: any[], part: GutterPart, folder: GutterFolder) => any | undefined
   label: (part: GutterPart, product: any | undefined, folder: GutterFolder) => string
@@ -111,9 +113,40 @@ const DOCKE: GutterSystem = {
   },
 }
 
+// ── «Комплектующие» листогиба: H-профиль, J-профиль, внутренний и наружный угол (слово владельца 09.12.2026).
+// Папки схемы — ЦВЕТ: в номенклатуре лежит базовый товар без цвета, а товар заказа собирается «база + цвет»
+// (lib/itemName), как и в списке каталога. Есть уже заведённый товар этого цвета — берём его остаток и цену.
+const isKompl = (p: any) => norm(p.cat).includes('комплект')
+const KOMPL_PARTS: GutterPart[] = [
+  { id: 'kh', title: 'H-профиль', test: n => n === 'h - профиль' },
+  { id: 'kj', title: 'J-профиль', test: n => n === 'j - профиль' },
+  { id: 'kin', title: 'Внутренний угол', test: n => n === 'внут. угол (пр)' },
+  { id: 'kout', title: 'Наружный угол', test: n => n === 'нар. угол (пр)' },
+]
+export const komplFolder = (code: string): GutterFolder => {
+  const c = RAL_BY_CODE[code] || { code, name: '' }
+  return { key: code, sub: '', title: code === 'decor' ? 'дерево' : code, note: c.name || '', hex: c.hex || (code === 'decor' ? '#6b4a38' : '#8a8f94') }
+}
+export const KOMPL: GutterSystem = {
+  id: 'kompl', title: 'Комплектующие', cat: 'комплектующие', parts: KOMPL_PARTS, hidden: [], saveKey: 'u2b_kompl_color', flat: true,
+  folders() { return ralOrdered(false).map(c => komplFolder(c.code)) },
+  product(products, part, folder) {
+    const base = products.find(p => isKompl(p) && !p.archived && part.test(norm(p.name)))
+    if (!base) return undefined
+    const name = itemName({ name: base.name, color: folder.key })
+    const v = products.find(p => norm(p.name) === norm(name))
+    // komplBase / komplVariantId — для экранов, которым нужен сам товар: базовый (сборка) и заведённый цвет (если есть)
+    return { ...base, id: v ? v.id : base.id, priceRetail: v && Number(v.priceRetail) > 0 ? v.priceRetail : base.priceRetail, name, komplBase: base, komplVariantId: v ? v.id : undefined }
+  },
+  label(part) { return part.title },
+}
+export const komplPresent = (products: any[]) => products.some(p => isKompl(p) && !p.archived && KOMPL_PARTS.some(part => part.test(norm(p.name))))
+
 export const GUTTER_SYSTEMS: GutterSystem[] = [BUDGET, DOCKE]
 // Категория серии, как она записана в номенклатуре («Модерн бюджет», «Дёке»), иначе ''.
-export const gutterCatName = (products: any[], sys: GutterSystem) => (((products.find(p => inCat(p, sys.cat)) || {}).cat || '') as string).trim()
+export const gutterCatName = (products: any[], sys: GutterSystem) => sys.id === 'kompl'
+  ? (komplPresent(products) ? 'Комплектующие' : '')
+  : (((products.find(p => inCat(p, sys.cat)) || {}).cat || '') as string).trim()
 
 // Цвет деталей и подходящий фон: светлому металлу — тёмный фон, тёмному — светлый.
 export function gutterTheme(hex0: string): { palette: GutterPalette; bg: string; ink: string } {
