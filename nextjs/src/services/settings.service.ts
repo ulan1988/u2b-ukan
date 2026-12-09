@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { izdelieErrorIn } from '../lib/izdelieRule'
 import * as repo from '../repositories/settings.repo'
 
 // Проекты контрагента (spec_projects — те, что создаются на экране «📁 Проекты» с заказчиком),
@@ -13,6 +14,9 @@ export async function listProjectsByClient(clientId?: string) {
 
 interface SpecItemInput { name: string; qty: number; unit?: string; productId?: string; widthCm?: number; price?: number; supplierId?: string }
 export async function createSpecProject(orgId: string, name: string, clientId: string | null, items: SpecItemInput[], transit?: boolean) {
+  // ИЗДЕЛИЕ — ТОЛЬКО С ЦВЕТОМ И СМ (правило владельца 09.12.2026)
+  const izdBad = izdelieErrorIn((items || []).map(i => ({ name: i.name, widthCm: i.widthCm })))
+  if (izdBad) return { ok: false as const, error: izdBad }
   const id = randomUUID()
   await repo.insertSpecProject({ id, orgId, name, clientId: clientId ?? null, transit: !!transit } as any)
   await repo.insertSpecItems(items.filter(i => i.name).map(i => ({

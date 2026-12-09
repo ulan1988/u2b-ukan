@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { ruleError } from '@/lib/izdelieRule'
 import { exchangeSale } from '@/services/cashier.service'
 import { resolveTarget } from '@/services/auth.service'
 import { exchangeSchema } from '@/dto/cashier.dto'
@@ -14,7 +15,7 @@ export async function POST(req: NextRequest) {
   const s = await sessionFromRequest(req)
   if (!s) return NextResponse.json({ error: 'Не авторизован' }, { status: 401 })
   const parsed = exchangeSchema.safeParse(await req.json().catch(() => ({})))
-  if (!parsed.success) return NextResponse.json({ error: 'Неверные данные обмена' }, { status: 400 })
+  if (!parsed.success) return NextResponse.json({ error: ruleError(parsed.error) || 'Неверные данные обмена' }, { status: 400 })
   const { uid, cardId, back, out } = parsed.data
   await resolveTarget(s, uid)   // просмотр-как: доступ филиала (см. viewas)
   const res: any = await exchangeSale(cardId, { back, out }, s)

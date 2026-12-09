@@ -1,10 +1,22 @@
 // Бизнес-логика документов. Про HTTP не знает.
 import { randomUUID } from 'crypto'
+import { izdelieError, izdelieErrorIn } from '../lib/izdelieRule'
 import type { CreatePurchaseInput, CreateSaleInput } from '../dto/document.dto'
 import type { CreateProductionInput } from '../dto/production.dto'
 import * as docRepo from '../repositories/document.repo'
 import { docNumber, today, invoiceNumber } from '../lib/num'
 import { lineAmount } from '../lib/lineAmount'
+
+// ИЗДЕЛИЕ — ТОЛЬКО С ЦВЕТОМ И СМ (правило владельца 09.12.2026). Проверка ручной накладной
+// (приход / расход из формы): имя строки, а если его нет — имя товара. Зовут роуты создания;
+// зеркала и проводки из карточек сюда не заходят — они копируют уже принятые строки.
+export async function izdelieLinesError(lines: { productId?: string; name?: string; widthCm?: number | string | null }[]): Promise<string> {
+  const need = Array.from(new Set((lines || []).filter(l => !(l.name || '').trim() && l.productId).map(l => l.productId as string)))
+  const { productsByIds } = await import('../repositories/procurement.repo')
+  const rows: any[] = need.length ? await productsByIds(need) : []
+  const nameById = new Map(rows.map(p => [p.id, p.name]))
+  return izdelieErrorIn((lines || []).map(l => ({ name: (l.name || '').trim() || nameById.get(l.productId as string) || '', widthCm: l.widthCm })))
+}
 
 // Создать приходную накладную (закуп): проводка = документ + строки + приход склада.
 // Долг перед поставщиком не храним — он считается из документов и оплат.
@@ -839,6 +851,10 @@ async function resolveIzdelieOutputs(outputs: CreateProductionInput['outputs']) 
   for (const o of outputs) {
     const base = nameById.get(o.productId) || ''
     // товар уже конкретный (цвет в имени) или это не изделие — ничего не меняем
+    if (isIzdelie(base) && extractRal(base)) {
+      // цвет в имени товара есть — см обязаны быть в имени («… 19 см») либо в строке
+      const bad = izdelieError(base, o.widthCm); if (bad) throw new Error(bad)
+    }
     if (!isIzdelie(base) || extractRal(base)) { out.push(o); continue }
     const ral = (o as any).ral || extractRal((o as any).comment || '')
     const cm = Number(o.widthCm) || 0

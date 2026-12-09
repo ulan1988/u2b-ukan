@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { freeReturn, listFreeReturns, cancelFreeReturn, lastSalePrices } from '@/services/cashier.service'
 import { resolveTarget } from '@/services/auth.service'
 import { freeReturnSchema } from '@/dto/cashier.dto'
+import { ruleError } from '@/lib/izdelieRule'
 import { sessionFromRequest } from '@/lib/auth'
 import { pushSignal } from '@/lib/pusherServer'
 import { today } from '@/lib/num'
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
   const s = await sessionFromRequest(req)
   if (!s) return NextResponse.json({ error: 'Не авторизован' }, { status: 401 })
   const parsed = freeReturnSchema.safeParse(await req.json().catch(() => ({})))
-  if (!parsed.success) return NextResponse.json({ ok: false, error: 'Неверные данные' }, { status: 400 })
+  if (!parsed.success) return NextResponse.json({ ok: false, error: ruleError(parsed.error) || 'Неверные данные' }, { status: 400 })
   const { uid, orgId, ...input } = parsed.data
   const res: any = await freeReturn(await orgOf(s, uid, orgId), input as any, s)
   if (res?.ok === false) return NextResponse.json(res, { status: 400 })

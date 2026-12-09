@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { izdelieError } from '../lib/izdelieRule'
 import { docNumber, prodOrderNumber, today, toYMD, astanaDM_HM } from '../lib/num'
 import * as repo from '../repositories/order.repo'
 import * as userRepo from '../repositories/user.repo'
@@ -790,6 +791,13 @@ export async function requestChange(cardId: string, text: string, phone?: string
 export async function updatePositionDetail(cardId: string, posId: string, patch: any, actor?: Session | null) {
   const blk = await editBlocked(cardId, actor); if (blk) return { ok: false as const, error: blk }
   const old = (await repo.positionsByCard(cardId)).find((p: any) => p.id === posId)
+  // ИЗДЕЛИЕ — ТОЛЬКО С ЦВЕТОМ И СМ (правило 09.12.2026): проверяем, когда правят имя или ширину;
+  // правка количества, цены, поставщика старую строку не трогает.
+  if (patch.name1c !== undefined || patch.widthCm !== undefined) {
+    const nm = patch.name1c !== undefined ? patch.name1c : ((old as any)?.name1c || (old as any)?.oral || '')
+    const w = patch.widthCm !== undefined ? patch.widthCm : (old as any)?.widthCm
+    const izdBad = izdelieError(nm, w); if (izdBad) return { ok: false as const, error: izdBad }
+  }
   const set: Record<string, any> = {}
   if (patch.productId !== undefined) set.productId = patch.productId || null
   if (patch.name1c !== undefined) set.name1c = patch.name1c
@@ -1017,6 +1025,8 @@ export async function updateCard(cardId: string, patch: any, actor?: Session | n
 // Добавить позицию к карточке (логист/филиал).
 export async function addPosition(cardId: string, i: any, actor?: Session | null) {
   const blk = await editBlocked(cardId, actor); if (blk) return { ok: false as const, error: blk }
+  // ИЗДЕЛИЕ — ТОЛЬКО С ЦВЕТОМ И СМ (правило владельца 09.12.2026)
+  const izdBad = izdelieError(i?.name1c || i?.oral, i?.widthCm); if (izdBad) return { ok: false as const, error: izdBad }
   const n = await repo.nextPosSeq(cardId) - 1   // максимум занятых номеров, не количество: после удаления строки count даёт дубль PK
   // Плечо новой позиции: по поставщику. Без поставщика — как у соседей по карточке: в заказе
   // мастера они производственные (leg=1), и новая позиция должна уехать логисту вместе с ними.

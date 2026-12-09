@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { ruleError } from '@/lib/izdelieRule'
 import { sellDirect } from '@/services/cashier.service'
 import { resolveTarget } from '@/services/auth.service'
 import { sellSchema } from '@/dto/cashier.dto'
@@ -13,7 +14,7 @@ export async function POST(req: NextRequest) {
   const s = await sessionFromRequest(req)
   if (!s) return NextResponse.json({ error: 'Не авторизован' }, { status: 401 })
   const parsed = sellSchema.safeParse(await req.json().catch(() => ({})))
-  if (!parsed.success) return NextResponse.json({ error: 'Неверные данные чека' }, { status: 400 })
+  if (!parsed.success) return NextResponse.json({ error: ruleError(parsed.error) || 'Неверные данные чека' }, { status: 400 })
   const { uid, ...input } = parsed.data
   const t = await resolveTarget(s, uid)
   const res: any = await sellDirect(t.orgId, input as any, s)

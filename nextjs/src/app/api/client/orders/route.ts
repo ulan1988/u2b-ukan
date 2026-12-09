@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { ruleError } from '@/lib/izdelieRule'
 import { createOrderSchema } from '@/dto/order.dto'
 import { createOrder, listForClient } from '@/services/order.service'
 import { resolveTarget } from '@/services/auth.service'
@@ -61,7 +62,7 @@ export async function POST(req: NextRequest) {
   }
   if (prodOrder && !contactId) return NextResponse.json({ error: 'Выберите заказчика' }, { status: 400 })
   const parsed = createOrderSchema.safeParse({ ...body, orgId: targetOrg, kind: 'sale', source: 'cabinet', fromId: t.id, fromName: t.name, contactId, prodOrder })
-  if (!parsed.success) return NextResponse.json({ error: 'Проверьте позиции' }, { status: 400 })
+  if (!parsed.success) return NextResponse.json({ error: ruleError(parsed.error) || 'Проверьте позиции' }, { status: 400 })
   const res = await createOrder(parsed.data, s)
   await pushSignal()
   return NextResponse.json(res, { status: 201 })

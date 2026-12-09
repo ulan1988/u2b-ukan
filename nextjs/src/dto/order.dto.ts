@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { izdelieRefine } from '../lib/izdelieRule'
 
 export const orderPositionInput = z.object({
   productId: z.string().uuid().optional(),
@@ -17,7 +18,7 @@ export const orderPositionInput = z.object({
   specItemId: z.string().uuid().optional(),                // вынесена из позиции проекта
   deadline: z.string().optional(),
   payment: z.string().optional().default(''),
-})
+}).superRefine((p, ctx) => izdelieRefine(ctx, p.name1c || p.oral, p.widthCm))   // изделие — только с цветом и см
 
 export const createOrderSchema = z.object({
   orgId: z.string().uuid(),

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { izdelieRefine } from '../lib/izdelieRule'
 
 // Касса продавца (филиал-магазин): пробить чек — позиции из каталога + оплата.
 // Цена берётся розничная из каталога, но продавец может править её в чеке.
@@ -13,7 +14,7 @@ export const sellPositionSchema = z.object({
   // Бонусная позиция (товар соседа из папки «Долг товар»): его цена и у кого взяли.
   bonusCost: z.coerce.number().nonnegative().optional(),
   bonusAgentId: z.string().uuid().optional(),
-})
+}).superRefine((p, ctx) => izdelieRefine(ctx, p.name1c || p.oral, p.widthCm))   // изделие — только с цветом и см
 
 export const sellSchema = z.object({
   uid: z.string().uuid().optional(),              // просмотр-как: пишем от имени филиала (см. viewas)
@@ -118,7 +119,7 @@ export const editCheckSchema = z.object({
     unit: z.string().optional(),
     price: z.coerce.number().nonnegative(),
     widthCm: z.coerce.number().optional(),
-  })).min(1),
+  }).superRefine((p, ctx) => izdelieRefine(ctx, p.name1c, p.widthCm))).min(1),
   cash: z.coerce.number().nonnegative().optional().default(0),
   kaspi: z.coerce.number().nonnegative().optional().default(0),
   qr: z.coerce.number().nonnegative().optional().default(0),
@@ -177,7 +178,7 @@ export const freeReturnSchema = z.object({
   items: z.array(z.object({
     productId: z.string().uuid().nullish(), name: z.string().min(1).max(300), qty: z.coerce.number().positive(),
     unit: z.string().max(20).optional(), price: z.coerce.number().min(0).optional(), widthCm: z.coerce.number().positive().optional(),
-  })).min(1).max(200),
+  }).superRefine((p, ctx) => izdelieRefine(ctx, p.name, p.widthCm))).min(1).max(200),
   splits: z.array(z.object({ accountId: z.string().uuid(), amount: z.coerce.number().positive() })).optional().default([]),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   seller: z.string().max(80).optional().default(''),
