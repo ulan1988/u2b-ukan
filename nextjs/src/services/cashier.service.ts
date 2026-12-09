@@ -8,6 +8,7 @@ import * as payRepo from '../repositories/payment.repo'
 import { postOrderInvoice } from './invoice.service'
 import { cancelDocument } from './document.service'
 import { today } from '../lib/num'
+import { shopHqShare } from '../lib/shopSplit'
 import type { Session } from '../lib/auth'
 
 // Счета «Наличка»/«Каспи» филиала — создаём, если нет.
@@ -682,8 +683,7 @@ export const BONUS_HQ_SHARE = 0.5
 // этими 60% филиал гасит свой долг перед головным, 40% остаётся магазину на ЗП.
 // 50/50 бывает, но только когда владелец скажет по конкретному дню — тогда в otherIncome
 // передаётся hqPct (0.5), константы не трогаем.
-export const OTHER_HQ_CASHLESS = 0.6
-export const OTHER_HQ_CASH = 0.6
+// Доля по ДНЮ операции — lib/shopSplit (декабрь 2026: 80/20 по слову владельца 09.12.2026).
 
 export async function sellDirect(orgId: string, i: SellInput, actor?: Session | null) {
   if (!i.positions?.length) return { ok: false as const, error: 'Пустой чек' }
@@ -1006,7 +1006,7 @@ export async function editCheck(cardId: string, i: EditCheckInput, actor?: Sessi
 // половина доля головного (как у товара соседа). Деньги ложатся на счета по способам.
 export async function otherIncome(orgId: string, i: {
   contactId?: string; cash?: number; kaspi?: number; qr?: number; comment?: string; seller?: string; date?: string
-  hqPct?: number   // доля головного (0..1); пусто → 60% по умолчанию, 0.5 — только по слову владельца
+  hqPct?: number   // доля головного (0..1); пусто → доля по дню из lib/shopSplit (обычно 60%, декабрь 2026 — 80%), 0.5 — только по галочке
 }, actor?: Session | null) {
   const cash = Math.max(0, Math.round(Number(i.cash) || 0))
   const kaspi = Math.max(0, Math.round(Number(i.kaspi) || 0))
@@ -1040,7 +1040,7 @@ export async function otherIncome(orgId: string, i: {
   const pct = Number(i.hqPct)
   const hq = pct > 0 && pct <= 1
     ? Math.round(sum * pct)
-    : Math.round((kaspi + qr) * OTHER_HQ_CASHLESS + cash * OTHER_HQ_CASH)
+    : Math.round(sum * shopHqShare(day))
   await db.insert(bonusRows).values({
     id: randomUUID(), orgId, date: day, cardId: null, posId: null, agentId: null,
     productName: note ? `Прочий доход · ${note}` : 'Прочий доход',

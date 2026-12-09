@@ -10,6 +10,7 @@ import { financeDay, saveFinRow, postFinDay } from './finmoney.service'
 export const MOVE_ART = 'Перевод между счетами'
 import * as attendance from '../repositories/attendance.repo'
 import type { Session } from '../lib/auth'
+import { shopHqShare } from '../lib/shopSplit'
 
 const num = (n: any) => Number(n) || 0
 const findAcc = (accts: any[], nm: string) => accts.find((a: any) => (a.name || '').trim().toLowerCase() === nm.toLowerCase())
@@ -566,7 +567,9 @@ export async function cashReport(orgId: string, from: string, to: string) {
     // Проценты от маржи (60/40 и бонус к ЗП) — только там, где они приняты. У листогиба
     // (producer_seller) процентов НЕТ: в отчёте остаются маржа, ЗП (оклад) и расходы.
     const pct = orgKind !== 'producer_seller'
-    const split60 = pct ? margin * 0.6 : 0, split40 = pct ? margin * 0.4 : 0
+    // доля головного — по дню (lib/shopSplit: обычно 60/40, декабрь 2026 — 80/20)
+    const hqS = shopHqShare(r.day)
+    const split60 = pct ? margin * hqS : 0, split40 = pct ? margin * (1 - hqS) : 0
     // Колонка ЗП = табель дня (Σ окладов отмеченных), иначе fin_rows ЗП (r.salary) для старых дней.
     const zpTabel = tabelByDay[r.day]
     const salary = zpTabel !== undefined ? zpTabel : r.salary

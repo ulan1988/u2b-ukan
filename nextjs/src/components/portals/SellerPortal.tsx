@@ -30,6 +30,7 @@ import { logout } from '@/lib/api/auth'
 import { useLiveData } from '@/lib/live'
 import PushSetup from '@/components/PushSetup'
 import { matchWords } from '@/lib/search'
+import { shopHqShare, shopSplitLabel } from '@/lib/shopSplit'
 import { cursorHere, cursorInRow, cursorSoon, enterTo } from '@/lib/smartCursor'
 
 const PRIMARY = '#d4613a', BG = '#f1efec', DARK = '#26231f', GREEN = '#2e8a5e', BLUE = '#3a6ea5'
@@ -1254,7 +1255,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
               <input type="checkbox" checked={incMode} onChange={e => setIncMode(e.target.checked)} style={{ width: 18, height: 18, accentColor: '#7a3aaa', cursor: 'pointer' }} />
               <span style={{ fontSize: 13.5, fontWeight: 800, color: incMode ? '#7a3aaa' : DARK }}>➕ Прочий доход</span>
-              <span style={{ fontSize: 11.5, color: '#a09889' }}>без товара · 60/40</span>
+              <span style={{ fontSize: 11.5, color: '#a09889' }}>без товара · {shopSplitLabel(wd())}</span>
             </label>
             {incMode && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 8 }}>
@@ -1269,13 +1270,13 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                 {/* 50/50 ТОЛЬКО ПО ОТМЕТКЕ — обычный делёж 60/40. */}
                 <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, color: '#6b645b', cursor: 'pointer' }}>
                   <input type="checkbox" checked={incHalf} onChange={e => setIncHalf(e.target.checked)} style={{ width: 16, height: 16, accentColor: '#7a3aaa', cursor: 'pointer' }} />
-                  <span>делить <b style={{ color: incHalf ? '#7a3aaa' : DARK }}>{incHalf ? '50/50' : '60/40'}</b> с головным</span>
+                  <span>делить <b style={{ color: incHalf ? '#7a3aaa' : DARK }}>{incHalf ? '50/50' : shopSplitLabel(wd())}</b> с головным</span>
                 </label>
                 <input value={incNote} onChange={e => setIncNote(e.target.value)} placeholder="за что (необязательно)" style={{ ...inp, fontSize: 13 }} />
                 {num(incSum) > 0 && (
                   <div style={{ background: '#f7f3fc', border: '1px solid #cdb6e2', color: '#5b3a8a', borderRadius: 9, padding: '8px 10px', fontSize: 13, fontWeight: 700, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <span style={{ display: 'flex', justifyContent: 'space-between' }}><span>вам</span><b>{money(num(incSum) - Math.round(num(incSum) * (incHalf ? 0.5 : 0.6)))} ₸</b></span>
-                    <span style={{ display: 'flex', justifyContent: 'space-between' }}><span>Адал Строй 2</span><b>{money(Math.round(num(incSum) * (incHalf ? 0.5 : 0.6)))} ₸</b></span>
+                    <span style={{ display: 'flex', justifyContent: 'space-between' }}><span>вам</span><b>{money(num(incSum) - Math.round(num(incSum) * (incHalf ? 0.5 : shopHqShare(wd()))))} ₸</b></span>
+                    <span style={{ display: 'flex', justifyContent: 'space-between' }}><span>Адал Строй 2</span><b>{money(Math.round(num(incSum) * (incHalf ? 0.5 : shopHqShare(wd()))))} ₸</b></span>
                   </div>
                 )}
                 <button onClick={doOtherIncome} disabled={busy || !(num(incSum) > 0)}

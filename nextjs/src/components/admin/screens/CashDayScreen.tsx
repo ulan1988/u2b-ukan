@@ -11,6 +11,7 @@ import InvoiceForm from '@/components/admin/InvoiceForm'
 import { payDebt } from '@/lib/api/orders'
 import { cashDay, cashExpense, cashRemit, cashRemitUndo, cashMove, cashMoveUndo, cashReturnHQ, cashReturnUndo, cashTabelSet, cashTabelWage, cashPayZp, cashCloseShift, cashMonth, profitDay, profitPost, profitUnpost, bonusDay } from '@/lib/api/finmoney'
 import { fmtTime, fmtDMY } from '@/lib/adminFmt'
+import { shopSplitPct } from '@/lib/shopSplit'
 import FreeReturnSheet from '@/components/FreeReturnSheet'
 
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
@@ -23,6 +24,8 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
   const [noOpen, setNoOpen] = useState('')
   const [openDocId, setOpenDocId] = useState<string | null>(null)
   const [date, setDate] = useState(todayStr())
+  // Делёж магазина с головным на открытый день (lib/shopSplit: обычно 60/40, декабрь 2026 — 80/20).
+  const SP = shopSplitPct(date)
   const [data, setData] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [flash, setFlash] = useState('')
@@ -146,7 +149,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
     const splits = zpSplits(payTotal)
     if (!splits.length) { toast('Отметьте счёт списания и сумму'); return }
     const r: any = await cashPayZp(orgId, splits[0].accountId, date, bonuses, splits)
-    if (r.ok) { toast(`✓ Выдано ${data?.kind === 'producer_seller' ? 'ЗП' : 'ЗП+40%'}: ${r.count} чел · ${m(r.total)}`); setWbonus({}); setWamt({}); load() } else toast('⚠ ' + (r.error || 'Не удалось'))
+    if (r.ok) { toast(`✓ Выдано ${data?.kind === 'producer_seller' ? 'ЗП' : 'ЗП+' + SP.shop + '%'}: ${r.count} чел · ${m(r.total)}`); setWbonus({}); setWamt({}); load() } else toast('⚠ ' + (r.error || 'Не удалось'))
   }
   // Инкассация Нипа → головной СО СПЛИТОМ: нал → ГО Осн.касса, каспи(GOLD) → ГО Банковский счёт.
   // Сдача головному ПО КАЖДОМУ СЧЁТУ: сколько ушло с Осн.кассы, с KASPI GOLD, с банка —
@@ -240,7 +243,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
           const left = Math.round(Number(sh.left) || 0)
           const neg = left < 0
           return (
-            <div title={`Доля магазина с ${String(sh.from).slice(8)}.${String(sh.from).slice(5, 7)}: накоплено ${m(sh.earned)} ₸ (40% каспи/QR + 50% нал), выдано ЗП ${m(sh.zp)} ₸`}
+            <div title={`Доля магазина с ${String(sh.from).slice(8)}.${String(sh.from).slice(5, 7)}: накоплено ${m(sh.earned)} ₸ (доля магазина в прочем доходе), выдано ЗП ${m(sh.zp)} ₸`}
               style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, background: neg ? '#fdeeea' : '#e8f5ee', border: `1.5px solid ${neg ? '#f0c4b8' : '#b7d9c6'}`, borderRadius: 10, padding: '6px 12px' }}>
               <span style={{ fontSize: 12, color: COLORS.textMuted }}>💼 доля магазина за месяц</span>
               <span style={{ fontSize: 12.5, color: COLORS.textLight }}>накоплено <b style={{ color: COLORS.text }}>{m(sh.earned)}</b></span>
@@ -375,8 +378,8 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                 <th style={{ ...th, textAlign: 'left' }}>Дата</th>
                 <th style={th}>Себест.</th><th style={th}>Возврат</th><th style={th}>Долг</th><th style={th}>Отпуск</th><th style={{ ...th, textAlign: 'center' }}>✓</th>
                 <th style={th}>Наличка</th><th style={th}>Каспи</th><th style={th}>QR</th>
-                <th style={th}>100%</th><th style={th}>60%</th><th style={th}>40%</th>
-                <th style={th}>ЗП</th><th style={th}>ЗП+40</th>
+                <th style={th}>100%</th><th style={th}>{SP.hq}%</th><th style={th}>{SP.shop}%</th>
+                <th style={th}>ЗП</th><th style={th}>ЗП+{SP.shop}</th>
                 <th style={th}>Расход</th>
                 {accts.map((a: any) => <th key={a.id} style={th} title={a.name}>{a.name}</th>)}
               </tr>
@@ -431,7 +434,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                 <div>
                   <div style={sub}>ПРОДАЖА</div>
                   <div style={line}><span>Продано</span><b>{m(r.sold)} ₸</b></div>
-                  <div style={line} title="Сверху себестоимости (100%): товар плюс прочий доход. Из неё 60% головному, 40% магазину"><span>Наценка (100%)</span><b style={{ color: '#2e8a5e' }}>{m(r.margin)} ₸ · {Math.round((r.marginPct || 0) * 100)}%</b></div>
+                  <div style={line} title={`Сверху себестоимости (100%): товар плюс прочий доход. Из неё ${SP.hq}% головному, ${SP.shop}% магазину`}><span>Наценка (100%)</span><b style={{ color: '#2e8a5e' }}>{m(r.margin)} ₸ · {Math.round((r.marginPct || 0) * 100)}%</b></div>
                   <div style={line}><span>Долг</span><b style={{ color: COLORS.primaryDark }}>{m(r.debt)} ₸</b></div>
                   {/* Возврат: товар принят обратно по себестоимости; из кассы ушли деньги (минус). */}
                   {(Number(r.ret) > 0 || Number(r.refund) > 0) && (
@@ -443,7 +446,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                 <div>
                   <div style={sub}>РАСХОД</div>
                   {(r.sellers || []).map((s: any, i: number) => (
-                    <div key={i} style={{ ...line, fontSize: 12.5 }}><span>👤 {s.name}<span style={{ color: COLORS.textLight }}> · оклад {m(s.oklad)}{data?.kind === 'producer_seller' ? '' : ` + 40% ${m(s.bonus)}`}</span></span><b>{m(s.zp)}</b></div>
+                    <div key={i} style={{ ...line, fontSize: 12.5 }}><span>👤 {s.name}<span style={{ color: COLORS.textLight }}> · оклад {m(s.oklad)}{data?.kind === 'producer_seller' ? '' : ` + ${SP.shop}% ${m(s.bonus)}`}</span></span><b>{m(s.zp)}</b></div>
                   ))}
                   <div style={{ ...line, fontWeight: 800, borderTop: `1px solid ${COLORS.borderLight}`, marginTop: 2, paddingTop: 6 }}><span>ЗП всего</span><b>{m(r.zpTotal)} ₸</b></div>
                   <div style={line}><span>Расходы магазина</span><b style={{ color: COLORS.primaryDark }}>{m(r.shopExp)} ₸</b></div>
@@ -597,7 +600,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                     {/* ДЕЛЁЖ ПОКАЗЫВАЕМ ФАКТИЧЕСКИЙ (правило владельца 21.11.2026): по умолчанию
                         60 головному / 40 магазину; 50/50 бывает только по отметке в самой операции. */}
                     <span style={{ width: 122, textAlign: 'right', fontSize: 12, color: '#7a3aaa' }} title="доля головного / доля магазина">
-                      {(() => { const pct = Number(r.hqPct) > 0 ? Math.round(Number(r.hqPct)) : 60; return pct + '/' + (100 - pct) })()}
+                      {(() => { const pct = Number(r.hqPct) > 0 ? Math.round(Number(r.hqPct)) : SP.hq; return pct + '/' + (100 - pct) })()}
                     </span>
                     <span style={{ width: 14 }} />
                   </div>
@@ -995,7 +998,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                   // Пул на ЗП = что осталось в копилке доли магазина (40% каспи/QR + 50% нал)
                   // за месяц; если копилки ещё нет — ориентир 40% маржи дня + доля этого дня.
                   const left = Number((data as any).share?.left)
-                  const pool = Math.round(isFinite(left) ? left : (Number(data.report?.margin) || 0) * 0.4 + (Number((data as any).otherShare?.ours) || 0))
+                  const pool = Math.round(isFinite(left) ? left : (Number(data.report?.margin) || 0) * (SP.shop / 100) + (Number((data as any).otherShare?.ours) || 0))
                   const paidSet = new Set<string>((data?.zpPaidWho || []).map((x: string) => String(x).trim().toLowerCase()))
                   const rows = marked.map((u: any) => { const oklad = wageDay(u); const bonus = bonusEff(u.id)
                     return { u, oklad, bonus, total: oklad + bonus, paid: paidSet.has(String(u.name || '').trim().toLowerCase()) } })
@@ -1005,7 +1008,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                   return (
                     <div style={{ marginTop: 12, background: '#eef7f1', borderRadius: 10, padding: '10px 12px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 12, fontWeight: 800, color: '#2e8a5e', letterSpacing: '.03em' }}>{noPct ? '💵 ВЫДАТЬ ЗП' : '💵 ВЫДАТЬ ЗП+40%'}</span>
+                        <span style={{ fontSize: 12, fontWeight: 800, color: '#2e8a5e', letterSpacing: '.03em' }}>{noPct ? '💵 ВЫДАТЬ ЗП' : `💵 ВЫДАТЬ ЗП+${SP.shop}%`}</span>
                         {!noPct && <span style={{ fontSize: 11.5, color: COLORS.textLight }}>пул на ЗП: <b style={{ color: '#2e8a5e' }}>{m(pool)}</b> · роздано {m(bonusSum)}</span>}
                       </div>
                       {/* Счета списания: птичка + сумма с каждого (пусто = остаток). Если на одном
@@ -1034,7 +1037,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                             : <>
                               <span style={{ width: 90, textAlign: 'right', fontSize: 12.5, color: COLORS.textLight }}>оклад {m(r.oklad)}</span>
                               <span style={{ fontSize: 13, color: COLORS.textMuted }}>+</span>
-                              <input value={wbonus[r.u.id] ?? ''} inputMode="decimal" placeholder={noPct ? 'бонус' : '40%'}
+                              <input value={wbonus[r.u.id] ?? ''} inputMode="decimal" placeholder={noPct ? 'бонус' : SP.shop + '%'}
                                 onChange={e => setWbonus(w => ({ ...w, [r.u.id]: e.target.value.replace(/[^0-9.,]/g, '') }))}
                                 style={{ width: 90, textAlign: 'right', padding: '6px 8px', borderRadius: 7, border: `1.5px solid ${COLORS.border}`, fontSize: 14, fontFamily: 'Consolas, monospace', fontWeight: 700, outline: 'none' }} />
                               <b style={{ width: 90, textAlign: 'right', fontSize: 13.5 }}>{m(r.total)}</b>
@@ -1051,7 +1054,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                             payZp(rows.reduce((s: number, r: any) => s + r.total, 0), rows.map((r: any) => r.u.name), { skip: true })
                         }}
                         style={{ marginTop: 10, width: '100%', padding: '11px', borderRadius: 8, border: payTotal > 0 ? 'none' : `1.5px solid #2e8a5e`, background: payTotal > 0 ? '#2e8a5e' : '#eef7f1', color: payTotal > 0 ? '#fff' : '#2e8a5e', cursor: 'pointer', fontSize: 14, fontWeight: 700, fontFamily: 'inherit' }}>
-                        {payTotal > 0 ? `${noPct ? '💵 Выдать ЗП' : '💵 Выдать ЗП+40%'} · ${m(payTotal)}` : '✓ ЗП за этот день выдана — нажмите, чтобы выдать повторно'}
+                        {payTotal > 0 ? `${noPct ? '💵 Выдать ЗП' : `💵 Выдать ЗП+${SP.shop}%`} · ${m(payTotal)}` : '✓ ЗП за этот день выдана — нажмите, чтобы выдать повторно'}
                       </button>
                     </div>
                   )
