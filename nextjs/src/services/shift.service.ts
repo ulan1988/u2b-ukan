@@ -252,6 +252,57 @@ export async function masterShift(orgId: string, date: string) {
   const remit = { rows: remitRows.map((r: any) => ({ direction: r.direction, amount: num(r.amount), account: r.acc, comment: r.comment })),
     out: remitOut, in: remitIn, accounts: remitAccounts, map: remitMap, hqAccounts: hqAccList.map((a: any) => ({ id: a.id, name: a.name })) }
 
+  // ── ДВИЖЕНИЕ ДЕНЕГ ЗА ДЕНЬ — раскладка отчёта 1С «Движение денег» (слово владельца 09.12.2026:
+  // «нет такой отчётности за день именно в Кассе дня, чтобы сразу сравнить»). Счёт → статья →
+  // поступление / расход / чистый поток. Статьи как в 1С: «Оплата от покупателей» (оплаты и
+  // погашения по накладным; расход — возврат покупателю), «Оплата поставщикам», «Прочее»
+  // (прочий доход и расходы магазина), «Заработная плата». Инкассация головному и переводы
+  // между своими счетами в 1С магазина не проводятся — идут отдельными строками (own) и в итог
+  // счёта НЕ входят, иначе итог не сравнить с 1С. Платежи строк листа «Деньги» (fin_row_id)
+  // не берём — их суммы уже в fin_row_amounts.
+  const flowPay = await sqlClient`
+    select p.cash_account_id::text acc, p.direction dir, p.amount::float amount, coalesce(p.comment,'') cm,
+      coalesce(d.type,'') dtype, (p.document_id is null and coalesce(p.contragent_id::text,'') = ${bridge?.id || '-'}) own
+    from payments p left join documents d on d.id = p.document_id
+    where p.org_id=${orgId} and p.date=${date} and p.cash_account_id is not null and p.fin_row_id is null` as unknown as Array<any>
+  const flowFin = await sqlClient`
+    select a.account_id::text acc, a.amount::float amount, coalesce(r.article,'') article, (r.contragent_id is not null) has_c
+    from fin_rows r join fin_row_amounts a on a.row_id = r.id
+    where r.org_id=${orgId} and r.date=${date} and r.status='posted' and a.account_id is not null` as unknown as Array<any>
+  const FLOW_ART = ['Оплата от покупателей', 'Оплата поставщикам', 'Прочее', 'Заработная плата']
+  type FlowAcc = { rows: Record<string, { in: number; out: number }>; own: Record<string, { in: number; out: number }> }
+  const flowMap: Record<string, FlowAcc> = {}
+  const flowAdd = (acc: string, own: boolean, label: string, dir: 'in' | 'out', v: number) => {
+    if (!(Math.abs(v) > 0.004)) return
+    const A = flowMap[acc] || (flowMap[acc] = { rows: {}, own: {} })
+    const box = own ? A.own : A.rows
+    const r = box[label] || (box[label] = { in: 0, out: 0 })
+    r[dir] += v
+  }
+  for (const p of flowPay) {
+    const v = num(p.amount), cm = String(p.cm)
+    if (p.own) { flowAdd(p.acc, true, p.dir === 'out' ? 'Инкассация головному' : 'От головного', p.dir, v); continue }
+    let art = 'Прочее'
+    if (p.dir === 'in') art = (p.dtype === 'sale' || /^(Касса |Погашение долга)/i.test(cm)) ? 'Оплата от покупателей' : p.dtype === 'return_out' ? 'Оплата поставщикам' : 'Прочее'
+    else art = (p.dtype === 'return_in' || p.dtype === 'sale' || /^Возврат/i.test(cm)) ? 'Оплата от покупателей' : p.dtype === 'purchase' ? 'Оплата поставщикам' : 'Прочее'
+    flowAdd(p.acc, false, art, p.dir, v)
+  }
+  for (const r of flowFin) {
+    const v = num(r.amount), dir = v >= 0 ? 'in' as const : 'out' as const, art = String(r.article)
+    if (art === MOVE_ART) { flowAdd(r.acc, true, 'Перевод между счетами', dir, Math.abs(v)); continue }
+    const label = /^ЗП$|зарплат|заработн/i.test(art) ? 'Заработная плата'
+      : r.has_c && /покупател/i.test(art) ? 'Оплата от покупателей'
+      : r.has_c && /поставщик/i.test(art) ? 'Оплата поставщикам' : 'Прочее'
+    flowAdd(r.acc, false, label, dir, Math.abs(v))
+  }
+  const flowAccounts = (fd.accounts || []).filter((a: any) => flowMap[a.id]).map((a: any) => {
+    const A = flowMap[a.id]
+    const rows = FLOW_ART.filter(k => A.rows[k]).map(k => ({ article: k, in: A.rows[k].in, out: A.rows[k].out, net: A.rows[k].in - A.rows[k].out }))
+    const tin = rows.reduce((x, r) => x + r.in, 0), tout = rows.reduce((x, r) => x + r.out, 0)
+    return { id: a.id, name: a.name, in: tin, out: tout, net: tin - tout, rows, own: Object.keys(A.own).map(k => ({ label: k, in: A.own[k].in, out: A.own[k].out })) }
+  })
+  const flow = { accounts: flowAccounts }
+
   // Сотрудники филиала (справочник) — для табеля, с дневным окладом.
   const staff = await sqlClient`select id::text, name, position, daily_wage::float "dailyWage" from employees where org_id=${orgId} and archived=false order by name` as unknown as Array<any>
   // Табель дня: кто отмечен на смене (начисление ЗП). Отметка есть → колонка ЗП = Σ окладов отмеченных.
@@ -373,7 +424,7 @@ export async function masterShift(orgId: string, date: string) {
   const share = { from: mFrom, earned: num(shRow.earned), zp: num(shRow.zp), left: num(shRow.earned) - num(shRow.zp) }
 
   return {
-    date, kind: orgKind, income, check, cards, staff, otherIncome, otherShare, share, remit, moves, attendance: attIds, attWage, zpPaidWho, expenseArticles, report, debts, debtTotal, goodsMoves,
+    date, kind: orgKind, income, check, cards, staff, otherIncome, otherShare, share, remit, moves, attendance: attIds, attWage, zpPaidWho, expenseArticles, report, debts, debtTotal, goodsMoves, flow,
     stock: { amount: num(stkRow.amount), qty: num(stkRow.qty), items: stockItems.map((s: any) => ({ name: s.name, widthCm: num(s.widthCm), qty: num(s.qty) })) },
     expenses: { rows: expRows, salaryTotal, currentTotal, total: salaryTotal + currentTotal },
     accounts, goldId: gold?.id || null, goldBalance, cashBalance, bankBalance,

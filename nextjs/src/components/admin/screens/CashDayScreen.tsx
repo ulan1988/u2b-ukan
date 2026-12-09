@@ -421,6 +421,63 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
           {accts.length > 0 && <div style={{ padding: '8px 14px', fontSize: 12, color: COLORS.textLight, borderTop: `1px solid ${COLORS.borderLight}` }}>Старт остатков на 1-е число (из истории): {accts.map((a: any) => `${a.name} ${m((month.opening || {})[a.id] || 0)}`).join(' · ')}</div>}
         </div>
       })()) : !data ? <div style={{ ...card, textAlign: 'center', color: COLORS.textMuted }}>Нет данных</div> : <>
+        {/* ДВИЖЕНИЕ ДЕНЕГ — раскладка отчёта 1С «Движение денег» (слово владельца 09.12.2026): счёт → статья →
+            поступление / расход / чистый поток, чтобы сверить день с 1С строка в строку. Инкассация и переводы
+            между своими счетами в 1С магазина не проводятся — серой строкой, в итог счёта не входят. */}
+        {((data as any).flow?.accounts || []).length > 0 && (() => {
+          const accs: any[] = (data as any).flow.accounts
+          const c: React.CSSProperties = { padding: '4px 12px', fontSize: 13.5, textAlign: 'right', whiteSpace: 'nowrap', fontFamily: 'Consolas, monospace' }
+          const h: React.CSSProperties = { ...c, fontFamily: 'inherit', fontWeight: 700, fontSize: 12, color: COLORS.textLight, borderBottom: `1.5px solid ${COLORS.border}` }
+          const f2 = (n: number) => Math.abs(Number(n) || 0) > 0.004 ? (Number(n) || 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : ''
+          const neg = (n: number) => (Number(n) || 0) < -0.004 ? '#c0392b' : COLORS.text
+          const hasOwn = accs.some(a => (a.own || []).length > 0)
+          return (
+            <div style={{ ...card, marginBottom: 16, borderLeft: '4px solid #2e8a5e' }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+                <span style={{ fontSize: 15, fontWeight: 800 }}>📊 ДВИЖЕНИЕ ДЕНЕГ</span>
+                <span style={{ fontSize: 12.5, color: COLORS.textLight }}>{fmtDMY(date)} · раскладка отчёта 1С «Движение денег»</span>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ borderCollapse: 'collapse', minWidth: 560 }}>
+                  <thead>
+                    <tr>
+                      <th style={{ ...h, textAlign: 'left' }}>Счёт, касса · статья</th>
+                      <th style={h}>Поступление</th><th style={h}>Расход</th><th style={h}>Чистый денежный поток</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {accs.map((a: any) => (
+                      <Fragment key={a.id}>
+                        <tr style={{ borderTop: `1px solid ${COLORS.borderLight}`, background: '#f6f8f7' }}>
+                          <td style={{ ...c, textAlign: 'left', fontFamily: 'inherit', fontWeight: 800 }}>{a.name}</td>
+                          <td style={{ ...c, fontWeight: 800 }}>{f2(a.in)}</td>
+                          <td style={{ ...c, fontWeight: 800 }}>{f2(a.out)}</td>
+                          <td style={{ ...c, fontWeight: 800, color: neg(a.net) }}>{f2(a.net) || '0,00'}</td>
+                        </tr>
+                        {(a.rows || []).map((r: any) => (
+                          <tr key={r.article}>
+                            <td style={{ ...c, textAlign: 'left', fontFamily: 'inherit', paddingLeft: 30 }}>{r.article}</td>
+                            <td style={c}>{f2(r.in)}</td><td style={c}>{f2(r.out)}</td>
+                            <td style={{ ...c, color: neg(r.net) }}>{f2(r.net)}</td>
+                          </tr>
+                        ))}
+                        {(a.own || []).map((r: any) => (
+                          <tr key={'own' + r.label} title="В 1С магазина не проводится — в итог счёта не входит">
+                            <td style={{ ...c, textAlign: 'left', fontFamily: 'inherit', paddingLeft: 30, color: COLORS.textLight, fontStyle: 'italic' }}>{r.label} · нет в 1С</td>
+                            <td style={{ ...c, color: COLORS.textLight }}>{f2(r.in)}</td><td style={{ ...c, color: COLORS.textLight }}>{f2(r.out)}</td>
+                            <td style={c} />
+                          </tr>
+                        ))}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {hasOwn && <div style={{ fontSize: 11.5, color: COLORS.textLight, marginTop: 6 }}>Серые строки (инкассация головному, перевод между своими счетами) в 1С не проводятся — в итог счёта не входят, чтобы итог сходился с отчётом 1С.</div>}
+            </div>
+          )
+        })()}
+
         {/* ОТЧЁТ ДНЯ (как Excel «Отчет дня»): ПРОДАЖА · РАСХОД · ИТОГ — считается при закрытии смены */}
         {data.report && (() => {
           const r = data.report
