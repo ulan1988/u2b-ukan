@@ -24,7 +24,7 @@ import type { Session } from '@/lib/auth'
 
 // done — позиция уже проведена (с сервера). Отметка «⏸ отложено» живёт отдельно (состояние hold по id позиции,
 // запоминается на устройстве): живое обновление доски перезаписывает карточки и стёрло бы её.
-type Item = { p?: string; n: string; q: number; u?: string; r?: string; done?: boolean; got?: number | null; wait?: string }
+type Item = { p?: string; n: string; a?: string; q: number; u?: string; r?: string; done?: boolean; got?: number | null; wait?: string }
 type Card = { id: string; col: string; code: string; client: string; who: string; time: string; pay?: string
   k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; from?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
 type Col = { id: string; name: string; fold?: boolean; stage?: boolean }
@@ -184,7 +184,8 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
     }
     say('✓ скопировано: ' + what)
   }
-  const posLine = (it: Item) => it.n + ' — ' + fact(it) + ' ' + (it.u || 'шт')
+  // В буфер уходит АЛИАС товара («наше» имя из номенклатуры), а не имя 1С (слово владельца 09.12.2026); алиаса нет — имя как есть.
+  const posLine = (it: Item) => (it.a || it.n) + ' — ' + fact(it) + ' ' + (it.u || 'шт')
   const cardText = (c: Card) => [
     c.code + ' · ' + c.time,
     (c.info && !c.bought && !c.from ? '' : 'от ') + c.client,

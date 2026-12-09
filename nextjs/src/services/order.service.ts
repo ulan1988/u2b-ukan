@@ -402,9 +402,21 @@ export async function listForLogist(orgId: string, userId: string) {
 
 // Прикрепить позиции к списку карточек + резолв имён (логист/поставщик/получатель),
 // чтобы карточки Улкана рисовались 1:1 (маршрут from→to, «resp · supplier» в позиции).
+// АЛИАС В КОПИРОВАНИИ КАРТОЧКИ (слово владельца 09.12.2026: «чтобы копирование ушло с алиасами, а не с 1С названиями»).
+// Алиас — «наше» имя товара из номенклатуры (products.alias). Ищем по ИМЕНИ позиции: собранный товар («J - профиль 7024»,
+// «Изделие 7024 19 см») ссылается на базовый, и алиас базы потерял бы цвет и размер. Алиаса нет — уходит имя как есть.
+async function aliasFinder() {
+  const rows = await refsRepo.productAliases()
+  const nm = (s: any) => String(s || '').trim().toLowerCase()
+  const byId = new Map<string, string>(), byName = new Map<string, string>()
+  for (const r of rows as any[]) { const a = String(r.alias || '').trim(); if (!a) continue; byId.set(String(r.id), a); byName.set(nm(r.name), a) }
+  return (productId: any, name: any): string | undefined =>
+    byName.get(nm(name)) || (!nm(name) && productId ? byId.get(String(productId)) : undefined) || undefined
+}
+
 async function withPositions(rows: any[]) {
   if (!rows.length) return []
-  const pos = await repo.positionsByCards(rows.map(r => r.id))
+  const [pos, ali] = await Promise.all([repo.positionsByCards(rows.map(r => r.id)), aliasFinder()])
   // Имена только тех, кто реально встречается в позициях (раньше грузили ВСЕХ пользователей и контрагентов на каждый список)
   const uIds = Array.from(new Set(pos.map((p: any) => p.respUserId).filter(Boolean))) as string[]
   // + получатели карточек (contactId): без них «→ кому» пусто у карточек, где поставщик в позициях
@@ -442,6 +454,7 @@ async function withPositions(rows: any[]) {
       resp: p.respUserId ? (userName[p.respUserId] || '') : '',
       supplier: p.supplierId ? (cagName[p.supplierId] || '') : '',
       unitCost: Number(p.costPrice) || (p.productId ? priceIn[p.cardId + ':' + p.productId] || 0 : 0),
+      alias: ali(p.productId, p.name1c || p.oral) || '',   // для текста копирования карточки
     })
   }
   // Номер проведённой накладной (№ чека) + возвраты по карточке — для журнала чеков кассы магазина.
@@ -1389,10 +1402,11 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   // СКОРОСТЬ: Neon отвечает ~0,3 с на запрос, поэтому все обращения идут ПАРАЛЛЕЛЬНО и только
   // по своей орг. Раньше доска звала listForLogist (он тянет ВСЕ орг и делает ~7 запросов
   // подряд) — экран собирался 4–6 секунд и «тормозил» на живом обновлении.
-  const [rows, bdRows, branchWork] = await Promise.all([
+  const [rows, bdRows, branchWork, ali] = await Promise.all([
     repo.positionsForLogist([orgId], userId, all),
     repo.branchDoneForBoard(orgId),
     repo.branchWorkForBoard(orgId),
+    aliasFinder(),
   ])
   const byCard = new Map<string, any>()
   // Одна позиция — одна строка. Запросы пересекаются: карточка филиала (source='branch_done')
@@ -1440,7 +1454,7 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   const slug = (t: string) => { let h = 7; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return 'c' + Math.abs(h).toString(36) }
   // Время карточки — по Астане, а не по часам сервера (lib/num.astanaDM_HM).
   const hhmm = (d: any) => astanaDM_HM(d)
-  const item = (p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', q: Number(p.qty),
+  const item = (p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', a: ali(p.productId, p.name1c || p.oral), q: Number(p.qty),
     u: (p.unit && p.unit !== 'шт') ? p.unit : undefined, done: p.status === 'Доставлено' || undefined,
     wait: p.waitReason || undefined })
 
@@ -1572,7 +1586,7 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     cols.set('nipawork', { id: 'nipawork', name: 'Заказы на Листогиб · В работе' })
     out.push({ id: slug(o.id + 'nipawork'), col: 'nipawork', code: o.id, k: 'sell', client: String(o.cag || o.from_name || '').trim(), who: o.org || '',
       time: hhmm(o.cr), pay: '', note: noteOf(o), badge: PHASE[o.ph] || o.status, info: true, from: true,
-      items: items.map((i: any) => ({ p: i.p, n: i.n, q: Number(i.q), u: i.u && i.u !== 'шт' ? i.u : undefined })) })
+      items: items.map((i: any) => ({ p: i.p, n: i.n, a: ali(null, i.n), q: Number(i.q), u: i.u && i.u !== 'шт' ? i.u : undefined })) })
   }
   const LANE = ['nipa', 'nipawork']
   const order = [
@@ -1609,9 +1623,10 @@ export async function logistAccounting(orgId: string, userId: string, day: strin
   const cards = Array.from(byCard.values())
   const ids = cards.map(c => c.id)
   const procRepo = await import('../repositories/procurement.repo')
-  const [poss, creators, byPurchase] = await Promise.all([
+  const [poss, creators, byPurchase, ali] = await Promise.all([
     repo.positionsByCards(ids), repo.cardCreators(ids),
     procRepo.clientsByPurchase(cards.filter(c => c.kind === 'purchase').map(c => c.id)),
+    aliasFinder(),
   ])
   const posOf = new Map<string, any[]>()
   for (const p of poss as any[]) { if (!posOf.has(p.cardId)) posOf.set(p.cardId, []); posOf.get(p.cardId)!.push(p) }
@@ -1632,7 +1647,7 @@ export async function logistAccounting(orgId: string, userId: string, day: strin
       id: slug(c.id + 'acc'), col: 'acc', code: c.id, k: c.kind === 'purchase' ? 'buy' : 'sell',
       client: c.nipa ? 'Нипа листогиб → ' + (customer || c.fromName || '') : c.kind === 'purchase' ? shipTo || to : customer || String(c.fromName || '').trim(),
       who: c.nipa ? 'Нипа листогиб' : (creators as any)[c.id] || '', time: astanaDM_HM(c.at), badge, info: true, from: !c.nipa,
-      items: ps.map((p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', q: Number(p.qty), u: (p.unit && p.unit !== 'шт') ? p.unit : undefined, done: true })),
+      items: ps.map((p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', a: ali(p.productId, p.name1c || p.oral), q: Number(p.qty), u: (p.unit && p.unit !== 'шт') ? p.unit : undefined, done: true })),
     }
   }) }
 }

@@ -103,7 +103,7 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
   const [copiedId, setCopiedId] = useState<string | null>(null)
   async function copyCard(o: any) {
     const ps = (o.positions || []) as any[]
-    const text = [o.id + ' · ' + fmtDate(o.createdAt), ...ps.map((p, i) => (i + 1) + '. ' + (p.name1c || p.oral || '') + ' — ' + Number(p.qty) + ' ' + (p.unit || 'шт')), 'Всего позиций: ' + ps.length].join(String.fromCharCode(10))
+    const text = [o.id + ' · ' + fmtDate(o.createdAt), ...ps.map((p, i) => (i + 1) + '. ' + (p.alias || p.name1c || p.oral || '') + ' — ' + Number(p.qty) + ' ' + (p.unit || 'шт')), 'Всего позиций: ' + ps.length].join(String.fromCharCode(10))
     if (await copyText(text)) { setCopiedId(o.id); setTimeout(() => setCopiedId(c => (c === o.id ? null : c)), 1500) }
   }
   const [toast, setToast] = useState('')

@@ -117,3 +117,8 @@ export async function productsWithOrgPrices(orgId: string, ids: string[]) {
   const mine = new Map(pp.filter(x => x.orgId === orgId).map(x => [x.productId, x]))
   return rows.map(r => { const o = mine.get(r.id); return { ...r, priceRetail: o?.priceRetail ?? '0', priceOpt: o?.priceOpt ?? '0', priceSpec: o?.priceSpec ?? '0' } })
 }
+
+// Алиасы товаров («наши» короткие имена из номенклатуры) — только у кого заполнены.
+// Нужны тексту копирования карточки: в WhatsApp уходит алиас, а не имя 1С.
+export const productAliases = () =>
+  db.select({ id: products.id, name: products.name, alias: products.alias }).from(products).where(ne(products.alias, ''))
