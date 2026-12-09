@@ -409,7 +409,9 @@ async function aliasFinder() {
   const rows = await refsRepo.productAliases()
   const nm = (s: any) => String(s || '').trim().toLowerCase()
   const byId = new Map<string, string>(), byName = new Map<string, string>()
-  for (const r of rows as any[]) { const a = String(r.alias || '').trim(); if (!a) continue; byId.set(String(r.id), a); byName.set(nm(r.name), a) }
+  // Алиас всегда с цветом товара: в названии цвет есть, а в алиасе нет — дописываем («Хомут» → «Хомут 9003»).
+  const { aliasWithColor } = await import('../lib/oneColor')
+  for (const r of rows as any[]) { const a = aliasWithColor(r.name, r.alias); if (!a) continue; byId.set(String(r.id), a); byName.set(nm(r.name), a) }
   return (productId: any, name: any): string | undefined =>
     byName.get(nm(name)) || (!nm(name) && productId ? byId.get(String(productId)) : undefined) || undefined
 }

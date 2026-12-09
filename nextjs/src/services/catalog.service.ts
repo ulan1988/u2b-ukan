@@ -16,6 +16,10 @@ async function upsertOrgPrices(orgId: string, productId: string, fields: Record<
 }
 
 export async function addProduct(i: z.infer<typeof createProductSchema>, orgId?: string) {
+  // Один товар — один цвет (lib/oneColor): «Хомут 8017 9003» не заводим.
+  const { twoColorsError } = await import('../lib/oneColor')
+  const clash = twoColorsError(i.name, i.alias)
+  if (clash) return { ok: false as const, error: clash }
   // Шаблон: имя/дерево + закуп (общий). Цены продажи не пишем в шаблон.
   // Владелец: головной заводит общий товар (виден всем), филиал — только свой.
   const { ownerOrgFor } = await import('../repositories/refs.repo')
@@ -93,6 +97,13 @@ export async function bulkSetPrices(ids: string[], fields: { priceIn?: number; p
 }
 
 export async function editProduct(id: string, i: z.infer<typeof updateProductSchema>, orgId?: string) {
+  // Один товар — один цвет (lib/oneColor): проверяем название и алиас вместе, как они станут после правки.
+  if (i.name !== undefined || i.alias !== undefined) {
+    const { twoColorsError } = await import('../lib/oneColor')
+    const [cur]: any[] = await repo.getProduct(id)
+    const clash = twoColorsError(i.name ?? cur?.name, i.alias ?? cur?.alias)
+    if (clash) return { ok: false as const, error: clash }
+  }
   // Шаблон (общий): имя/ед./дерево/тип/архив + закуп-себестоимость (priceIn).
   const patch: Record<string, unknown> = {}
   if (i.name !== undefined) patch.name = i.name

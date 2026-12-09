@@ -227,13 +227,14 @@ export default function NomenclatureScreen() {
     const patch: any = { orgId }
     if ((item.name || '').trim()) patch.name = item.name.trim()   // имя — общий шаблон (для всех орг)
     if (d) { patch.priceIn = num(d.priceIn); patch.priceRetail = num(d.priceRetail); patch.priceOpt = num(d.priceOpt); patch.priceSpec = num(d.priceSpec) }
-    await editProduct(item.id, patch)
+    const r: any = await editProduct(item.id, patch)
+    if (r?.ok === false) { showMsg('⚠ ' + (r.error || 'Не удалось')); return }
     setEditItem(null); setPricesDraft(prev => { const n = { ...prev }; delete n[item.id]; return n }); load(); showMsg('✓ Сохранено')
   }
   async function handleCreate() {
     if (!newItem.name) { showMsg('Введите название'); return }
     const r = await addProduct({ ...newItem, orgId })
-    if (!r.ok) { showMsg('Ошибка'); return }
+    if (!r.ok) { showMsg('⚠ ' + (r.error || 'Ошибка')); return }
     setShowAdd(false)
     setNewItem({ name: '', unit: 'шт', group: selGroup || '', cat: selCat || '', subgroup: selSubgroup || '' })
     load(); showMsg('✓ Добавлено')
