@@ -24,6 +24,10 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
   const [noOpen, setNoOpen] = useState('')
   const [openDocId, setOpenDocId] = useState<string | null>(null)
   const [date, setDate] = useState(todayStr())
+  // Блок «Движение денег» — шторка: свёрнут, открывают при нужде; выбор помнится на устройстве.
+  const [flowOpen, setFlowOpen] = useState(false)
+  useEffect(() => { try { setFlowOpen(localStorage.getItem('u2b_cd_flow') === '1') } catch {} }, [])
+  const toggleFlow = () => setFlowOpen(v => { try { localStorage.setItem('u2b_cd_flow', v ? '0' : '1') } catch {} ; return !v })
   // Делёж магазина с головным на открытый день (lib/shopSplit: обычно 60/40, декабрь 2026 — 80/20).
   const SP = shopSplitPct(date)
   const [data, setData] = useState<any>(null)
@@ -432,11 +436,14 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
           const neg = (n: number) => (Number(n) || 0) < -0.004 ? '#c0392b' : COLORS.text
           const hasOwn = accs.some(a => (a.own || []).length > 0)
           return (
-            <div style={{ ...card, marginBottom: 16, borderLeft: '4px solid #2e8a5e' }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
-                <span style={{ fontSize: 15, fontWeight: 800 }}>📊 ДВИЖЕНИЕ ДЕНЕГ</span>
+            <div style={{ ...card, marginBottom: 16, padding: 0, overflow: 'hidden', borderLeft: '4px solid #2e8a5e' }}>
+              <button onClick={toggleFlow} title={flowOpen ? 'Свернуть' : 'Показать движение денег по счетам и статьям'}
+                style={{ width: '100%', display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', padding: '12px 16px', border: 'none', background: flowOpen ? '#f3faf6' : '#fff', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left' }}>
+                <span style={{ fontSize: 15, fontWeight: 800, color: COLORS.text }}>📊 ДВИЖЕНИЕ ДЕНЕГ</span>
                 <span style={{ fontSize: 12.5, color: COLORS.textLight }}>{fmtDMY(date)} · раскладка отчёта 1С «Движение денег»</span>
-              </div>
+                <span style={{ marginLeft: 'auto', fontSize: 12.5, fontWeight: 700, color: '#2e8a5e' }}>{flowOpen ? 'свернуть ▴' : 'показать ▾'}</span>
+              </button>
+              {flowOpen && <div style={{ padding: '0 16px 14px' }}>
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ borderCollapse: 'collapse', minWidth: 560 }}>
                   <thead>
@@ -474,6 +481,7 @@ export default function CashDayScreen({ orgId }: { orgId: string }) {
                 </table>
               </div>
               {hasOwn && <div style={{ fontSize: 11.5, color: COLORS.textLight, marginTop: 6 }}>Серые строки (инкассация головному, перевод между своими счетами) в 1С не проводятся — в итог счёта не входят, чтобы итог сходился с отчётом 1С.</div>}
+              </div>}
             </div>
           )
         })()}
