@@ -1619,16 +1619,18 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
 // КОЛОНКА «К УЧЁТУ» НА ДОСКЕ ЛОГИСТА (правило владельца 02.12.2026). Последняя колонка, после «Продано / Доставлено»:
 // ТОЛЬКО ДОСТАВЛЕННОЕ за выбранный день — расходные заказчикам. «Продано / Доставлено» — рабочая, за сегодня;
 // «К учёту» зависит от даты — сменили день, и видно, что было доставлено тогда. Входит и то, что Нипа листогиб
-// отправил заказчику через Адал Строй («выполнено филиалом»); свои продажи филиала и ПРИХОДЫ ПО ЗАКУПУ не
-// показываем (приход + расход одной сделки давали две карточки на один товар). Только чтение, в плашке — накладная.
+// отправил заказчику через Адал Строй («выполнено филиалом»); свои продажи филиала и ПРИХОДЫ ПО ЗАКУПУ ПОД ЗАЯВКУ не
+// показываем (приход + расход одной сделки давали две карточки на один товар). ЗАКУП В ЗАПАС (заказчика нет, продажи
+// по нему не будет) показываем своим днём — слово владельца 11.12.2026. Только чтение, в плашке — накладная.
 export async function logistAccounting(orgId: string, userId: string, day: string, all = false) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? day : today()
-  const { own, nipa } = await repo.accountingCardsOfDay(orgId, d, userId, all)
-  const rows = [...own.map((r: any) => ({ ...r, nipa: false })), ...nipa.map((r: any) => ({ ...r, nipa: true }))]
+  const { own, nipa, stock } = await repo.accountingCardsOfDay(orgId, d, userId, all)
+  const rows = [...own.map((r: any) => ({ ...r, nipa: false })), ...stock.map((r: any) => ({ ...r, nipa: false, stock: true })),
+    ...nipa.map((r: any) => ({ ...r, nipa: true }))]
   if (!rows.length) return { day: d, cards: [] as any[] }
   const byCard = new Map<string, any>()
   for (const r of rows) {
-    const c = byCard.get(r.id) || { id: String(r.id), kind: r.kind, contactId: r.contact_id, fromName: r.from_name, nipa: r.nipa, docs: [] as any[], at: r.dcr }
+    const c = byCard.get(r.id) || { id: String(r.id), kind: r.kind, contactId: r.contact_id, fromName: r.from_name, nipa: r.nipa, stock: !!r.stock, docs: [] as any[], at: r.dcr }
     c.docs.push({ number: String(r.number || ''), type: r.type, cag: String(r.doc_cag || '') })
     byCard.set(r.id, c)
   }
@@ -1652,12 +1654,14 @@ export async function logistAccounting(orgId: string, userId: string, day: strin
     const customer = c.contactId ? names[c.contactId] || '' : ''
     const rcp = (byPurchase as Map<string, string[]>).get(c.id) || []
     const to = customer || (rcp.length ? rcp[0] + (rcp.length > 1 ? ' +' + (rcp.length - 1) : '') : 'Центр-Склад')
-    const badge = (c.nipa ? 'Нипа · ' : 'расход ') + c.docs.map((x: any) => x.number).join(', ')
+    // закуп в запас: накладная — приходная, «от кого» — поставщик, «кому» — склад
+    const badge = (c.nipa ? 'Нипа · ' : c.stock ? 'приход ' : 'расход ') + c.docs.map((x: any) => x.number).join(', ')
+    const supplier = Array.from(new Set(c.docs.map((x: any) => x.cag).filter(Boolean))).join(', ')
     // карточка-закуп с расходной = отгрузка получателю прямо из закупа: заказчик — покупатель этой расходной
     const shipTo = Array.from(new Set(c.docs.map((x: any) => x.cag).filter(Boolean))).join(', ')
     return {
       id: slug(c.id + 'acc'), col: 'acc', code: c.id, k: c.kind === 'purchase' ? 'buy' : 'sell',
-      client: c.nipa ? 'Нипа листогиб → ' + (customer || c.fromName || '') : c.kind === 'purchase' ? shipTo || to : customer || String(c.fromName || '').trim(),
+      client: c.nipa ? 'Нипа листогиб → ' + (customer || c.fromName || '') : c.stock ? (supplier ? supplier + ' → ' : '') + to : c.kind === 'purchase' ? shipTo || to : customer || String(c.fromName || '').trim(),
       who: c.nipa ? 'Нипа листогиб' : (creators as any)[c.id] || '', time: astanaDM_HM(c.at), badge, info: true, from: !c.nipa,
       items: ps.map((p: any) => ({ p: p.id, n: p.name1c || p.oral || '—', a: ali(p.productId, p.name1c || p.oral), q: Number(p.qty), u: (p.unit && p.unit !== 'шт') ? p.unit : undefined, done: true })),
     }

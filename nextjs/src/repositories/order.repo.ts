@@ -377,7 +377,20 @@ export async function accountingCardsOfDay(orgId: string, day: string, userId: s
     from orders o join documents d on d.id = o.linked_doc_id
     where o.org_id = ${orgId} and o.source = 'branch_done' and o.is_cancelled = false and d.status = 'posted' and d.date = ${day}::date
     order by d.created_at` as unknown as Array<any>
-  return { own, nipa }
+  // ЗАКУП В ЗАПАС (слово владельца 11.12.2026: «со вчерашним днём она должна была быть доставлено»): закуп, за которым
+  // нет заказчика — ни заявки автозакупа, ни дочери прямого заказа, ни отгрузки получателю. Продажи по нему не будет,
+  // поэтому без этой строки он пропадал с доски на следующий день. Закуп ПОД заявку по-прежнему не показываем.
+  const stock = await sqlClient`
+    select o.id, o.kind, o.contact_id::text contact_id, o.from_name, d.number, d.type, (d.created_at at time zone 'UTC') dcr, dc.name doc_cag
+    from documents d join orders o on o.id = d.source_order_id left join contragents dc on dc.id = d.contragent_id
+    where d.org_id = ${orgId} and d.status = 'posted' and d.date = ${day}::date and d.type = 'purchase'
+      and o.org_id = ${orgId} and o.kind = 'purchase' and o.is_cancelled = false and coalesce(o.source, '') not in ('cashier', 'branch_done')
+      and not exists (select 1 from procurement_links l where l.purchase_card_id = o.id)
+      and not exists (select 1 from orders ch where ch.parent_card_id = o.id)
+      and not exists (select 1 from documents s where s.source_order_id = o.id and s.type = 'sale' and s.status = 'posted')
+      and (${all}::boolean or exists (select 1 from order_positions p where p.card_id = o.id and (p.resp_user_id = ${userId} or p.resp_user_id is null)))
+    order by d.created_at` as unknown as Array<any>
+  return { own, nipa, stock }
 }
 
 // «ЗАКАЗЫ НА ЛИСТОГИБ · В РАБОТЕ» на доске логиста головного (слово владельца 03.12.2026): заявки из кабинета
