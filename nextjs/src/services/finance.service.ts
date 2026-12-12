@@ -129,8 +129,8 @@ export async function contragentReconciliation(orgId: string, contragentId: stri
   const transitAgentDebt = transitDocs.reduce((s, d) => s + Number(d.total || 0), 0)
   const transitAgent = Array.from(new Set(transitDocs.map(d => d.transitAgent).filter(Boolean))).join(', ')
   const mv = [
-    ...realDocs.map((d: any) => ({ date: d.date, title: `${docTitle[d.type] || d.type} ${d.number}`, inc: inc(d.type) ? d.total : 0, dec: inc(d.type) ? 0 : d.total, docId: d.id as string | null, type: d.type })),
-    ...foldedPays.map(p => ({ date: p.date, title: p.title, inc: p.inc, dec: p.dec, docId: null as string | null, type: 'pay' })),
+    ...realDocs.map((d: any) => ({ date: d.date, title: `${docTitle[d.type] || d.type} ${d.number}`, inc: inc(d.type) ? d.total : 0, dec: inc(d.type) ? 0 : d.total, docId: d.id as string | null, type: d.type, number: String(d.number || ''), n: 1 })),
+    ...foldedPays.map(p => ({ date: p.date, title: p.title, inc: p.inc, dec: p.dec, docId: null as string | null, type: 'pay', number: '', n: Number(p.n) || 1 })),
   ].filter(m => !cutoff || String(m.date) >= cutoff)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 
@@ -145,9 +145,35 @@ export async function contragentReconciliation(orgId: string, contragentId: stri
     const start = running
     running += m.inc - m.dec
     sumInc += m.inc; sumDec += m.dec
-    rows.push({ date: m.date, title: m.title, opening: start, inc: m.inc, dec: m.dec, balance: running, docId: m.docId, type: m.type })
+    rows.push({ date: m.date, title: m.title, opening: start, inc: m.inc, dec: m.dec, balance: running, docId: m.docId, type: m.type, number: m.number, n: m.n })
   }
   return { opening, rows, totals: { opening, inc: sumInc, dec: sumDec, closing: running }, byProject, transitAgentDebt, transitAgent, currency: '₸' }
+}
+
+// АКТ СВЕРКИ В КАБИНЕТЕ ЗАКАЗЧИКА (слово владельца 12.12.2026: «не понятно, сколько взял, сколько дал и сколько остаток…
+// + что взял − что дал = что осталось»). Тот же акт, что видит головной (contragentReconciliation: начальный остаток,
+// дата отсечения, одна строка инкассации на день у филиала), только словами заказчика: «взяли» — всё, что увеличивает
+// его долг, «дали» — всё, что уменьшает. Считается в КНИГЕ КОНТРАГЕНТА (у филиала это книга головного — там его мост).
+// Комментарии платежей в кабинет не отдаём — они служебные.
+export async function clientAct(contragentId: string, from?: string, to?: string) {
+  const book = await finRepo.contragentBook(contragentId)
+  if (!book) return null
+  const r = await contragentReconciliation(book.orgId, contragentId, from, to)
+  // «N платежей» по-русски: 1 платёж, 2–4 платежа, 5+ платежей
+  const pays = (n: number) => n > 1 ? ` · ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'платёж' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'платежа' : 'платежей'}` : ''
+  const title = (x: any) => x.type === 'sale' ? 'Взяли товар'
+    : x.type === 'return_in' ? 'Вернули товар'
+    : x.type === 'purchase' ? 'Дали товар'
+    : x.type === 'return_out' ? 'Вам вернули товар'
+    : x.dec > 0 ? 'Дали деньги' + pays(x.n) : 'Взяли деньги' + pays(x.n)
+  return {
+    with: book.orgName,
+    // с какого дня считается: начало периода, иначе день переноса остатков из 1С
+    since: from && (!book.cutoff || from > book.cutoff) ? from : book.cutoff,
+    to: to || null,
+    opening: r.totals.opening, took: r.totals.inc, gave: r.totals.dec, closing: r.totals.closing,
+    rows: r.rows.map((x: any) => ({ date: String(x.date).slice(0, 10), title: title(x), number: x.number || '', took: x.inc, gave: x.dec, balance: x.balance })),
+  }
 }
 
 // Рентабельность: по каждой продаже выручка − себестоимость = прибыль, маржа %.

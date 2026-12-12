@@ -107,6 +107,15 @@ export async function contragentOpening(orgId: string, contragentId: string) {
   return r[0]?.op ?? 0
 }
 
+// Книга контрагента: организация, которая его ведёт (в её документах живёт его долг), и её дата отсечения.
+// Кабинет филиала (Нипа, Кристалл) привязан к мосту в книге ГОЛОВНОГО — акт сверки считается там, а не в своей орг.
+export async function contragentBook(contragentId: string) {
+  const r = await sqlClient`
+    select c.org_id::text "orgId", o.name "orgName", o.opening_as_of::text cutoff
+    from contragents c join organizations o on o.id = c.org_id where c.id = ${contragentId}` as unknown as Array<{ orgId: string; orgName: string; cutoff: string | null }>
+  return r[0] || null
+}
+
 // Все документы (накладные/возвраты) одного контрагента — для выписки в кабинете.
 export async function contragentDocs(orgId: string, contragentId: string) {
   return sqlClient`

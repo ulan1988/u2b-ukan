@@ -1,15 +1,53 @@
 'use client'
-// Финансы контрагента — выписка из /api/finance/client.
-// Показывает долг, ВОЗВРАТЫ отдельной строкой (со знаком «−»), оплаты.
+// Расчёты заказчика — акт сверки из /api/finance/client (слово владельца 12.12.2026: «+ что взял − что дал = что осталось»).
+// Сверху формула периода: остаток на начало + взяли − дали = остаток; ниже сам акт по строкам с остатком после каждой.
 // + Инкассация из кабинета: клиент выбирает счёт и сумму → приход нам, долг уменьшается.
 import { useState, useEffect, useCallback } from 'react'
 
 interface Txn { id: string; date: string; kind: string; label: string; number?: string; amount: number; sign: '+' | '-' }
 interface PayAcc { id: string; name: string }
-interface FinData { debt: number; weOwe?: number; paid: number; balance: number; accrued?: number; returns?: number; transitAgentDebt?: number; transitAgent?: string; currency: string; transactions: Txn[]; configured: boolean; payAccounts?: PayAcc[] }
+interface ActRow { date: string; title: string; number: string; took: number; gave: number; balance: number }
+interface Act { with: string; since: string | null; to: string | null; opening: number; took: number; gave: number; closing: number; rows: ActRow[] }
+interface FinData { act?: Act | null; debt: number; weOwe?: number; paid: number; balance: number; accrued?: number; returns?: number; transitAgentDebt?: number; transitAgent?: string; currency: string; transactions: Txn[]; configured: boolean; payAccounts?: PayAcc[] }
 const fmtMoney = (n: number, cur = '₸') => `${(n || 0).toLocaleString('ru-RU')} ${cur}`
-const fmtDate = (s: string) => { try { return new Date(s).toLocaleDateString('ru-RU') } catch { return s } }
-const iconFor = (kind: string) => kind === 'payment' ? '⬆️' : kind.startsWith('return') ? '↩' : '🧾'
+const m0 = (n: number) => Math.round(Math.abs(Number(n) || 0)).toLocaleString('ru-RU')
+const dmy = (s?: string | null) => (s && /^\d{4}-\d{2}-\d{2}/.test(s) ? `${s.slice(8, 10)}.${s.slice(5, 7)}.${s.slice(0, 4)}` : '')
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+type Period = 'month' | 'prev' | 'all'
+// границы периода по часам устройства: этот месяц (с 1-го числа), прошлый месяц целиком, всё время
+const rangeOf = (p: Period) => {
+  const now = new Date()
+  if (p === 'month') return { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: '' }
+  if (p === 'prev') return { from: ymd(new Date(now.getFullYear(), now.getMonth() - 1, 1)), to: ymd(new Date(now.getFullYear(), now.getMonth(), 0)) }
+  return { from: '', to: '' }
+}
+const ACT_CSS = `
+.fv-eq{background:#fff;border-radius:14px;box-shadow:0 0 0 1px #e6e2dc;padding:6px 16px;margin-bottom:14px}
+.fv-eq .l{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #f1efec;font-size:15px}
+.fv-eq .l:last-child{border-bottom:none}
+.fv-eq .l b{font-size:19px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fv-eq .l.res{font-weight:800;font-size:16px}
+.fv-eq .l.res b{font-size:24px}
+.fv-eq .lb{display:flex;align-items:baseline;min-width:0}
+.fv-eq .sg{flex:0 0 24px;font-weight:800;font-size:18px}
+.fv-eq .lb small{display:block;color:#837c72;font-size:12.5px;font-weight:400}
+.fv-act{background:#fff;border-radius:14px;box-shadow:0 0 0 1px #e6e2dc;overflow:hidden}
+.fv-act .r{display:grid;grid-template-columns:92px 1fr 130px 130px 140px;gap:10px;align-items:baseline;padding:9px 14px;border-bottom:1px solid #f1efec;font-size:14px}
+.fv-act .r:last-child{border-bottom:none}
+.fv-act .r.h{background:#f7f5f2;font-size:12px;font-weight:700;color:#5f5952;position:sticky;top:0}
+.fv-act .r.f{background:#f7f5f2;font-weight:800}
+.fv-act .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fv-act .d{color:#5f5952;font-size:13px}
+.fv-act .t{overflow-wrap:anywhere}
+.fv-act .t small{color:#837c72;font-family:'JetBrains Mono',monospace;font-size:12px}
+@media (max-width:640px){
+  .fv-act .r{grid-template-columns:1fr 1fr 1fr;gap:2px 8px;padding:9px 12px}
+  .fv-act .r .d{grid-column:1 / 2;grid-row:1}
+  .fv-act .r .t{grid-column:2 / -1;grid-row:1;text-align:right}
+  .fv-act .r.h .d,.fv-act .r.h .t{display:none}
+  .fv-act .r .n{grid-row:2}
+  .fv-act .r.h .n{grid-row:1}
+}`
 
 export default function FinanceView({ uid }: { uid?: string }) {
   const [data, setData] = useState<FinData | null>(null)
@@ -20,11 +58,14 @@ export default function FinanceView({ uid }: { uid?: string }) {
   const [sending, setSending] = useState(false)
   const [msg, setMsg] = useState('')
 
+  const [period, setPeriod] = useState<Period>('month')
   const load = useCallback(() => {
     let alive = true
-    fetch(`/api/finance/client${uid ? `?uid=${uid}` : ''}`).then(r => r.ok ? r.json() : null).then(d => { if (alive) setData(d) }).catch(() => {}).finally(() => { if (alive) setLoading(false) })
+    const r = rangeOf(period)
+    const qs = [uid ? `uid=${uid}` : '', r.from ? `from=${r.from}` : '', r.to ? `to=${r.to}` : ''].filter(Boolean).join('&')
+    fetch(`/api/finance/client${qs ? '?' + qs : ''}`).then(r => r.ok ? r.json() : null).then(d => { if (alive) setData(d) }).catch(() => {}).finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [uid])
+  }, [uid, period])
   useEffect(() => load(), [load])
 
   const payAccounts = data?.payAccounts || []
@@ -43,45 +84,55 @@ export default function FinanceView({ uid }: { uid?: string }) {
   }
 
   const cur = data?.currency || '₸'
-  const debt = data?.debt || 0, paid = data?.paid || 0, returns = data?.returns || 0, weOwe = data?.weOwe || 0
-  const tile = (label: string, value: string, color: string, bg: string) => (
-    <div style={{ background: bg, borderRadius: 14, padding: '16px 14px', textAlign: 'center', boxShadow: '0 0 0 1px #e6e2dc' }}>
-      <div style={{ fontSize: 12, fontWeight: 700, color: '#5f5952', letterSpacing: '.04em', marginBottom: 6 }}>{label}</div>
-      <div style={{ fontSize: 19, fontWeight: 800, color }}>{value}</div>
-    </div>
+  const act = data?.act || null
+  const closing = act?.closing || 0
+  // остаток: плюс — заказчик должен, минус — должны ему
+  const resLabel = closing > 0.5 ? 'вы должны' : closing < -0.5 ? 'вам должны' : 'расчёт закрыт'
+  const resColor = closing > 0.5 ? '#c1121c' : '#2e8a5e'
+  const bal = (n: number) => (n < -0.5 ? '−' : '') + m0(n)
+  const chip = (p: Period, label: string) => (
+    <button key={p} onClick={() => { if (p !== period) { setLoading(true); setPeriod(p) } }} style={{ border: 'none', borderRadius: 8, padding: '8px 12px', fontSize: 13.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', background: period === p ? '#26231f' : '#ece9e4', color: period === p ? '#fff' : '#5f5952' }}>{label}</button>
   )
   return (
     <div className="anim-fade">
-      <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 4 }}>💰 Финансы</div>
-      <div style={{ color: '#5f5952', fontSize: 14, marginBottom: 16 }}>Ваш баланс по расчётам. Данные ведёт менеджер.</div>
-      {loading ? <div style={{ textAlign: 'center', padding: 40, color: '#5f5952' }}>Загрузка...</div> : (
+      <style>{ACT_CSS}</style>
+      <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 4 }}>💰 Расчёты{act?.with ? ` с «${act.with}»` : ''}</div>
+      <div style={{ color: '#5f5952', fontSize: 14, marginBottom: 12 }}>Сколько взяли, сколько дали и сколько осталось. Данные ведёт менеджер.</div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+        {chip('month', 'Этот месяц')}{chip('prev', 'Прошлый месяц')}{chip('all', 'Всё время')}
+      </div>
+      {loading ? <div style={{ textAlign: 'center', padding: 40, color: '#5f5952' }}>Загрузка...</div> : !act ? (
+        <div style={{ background: '#fdf8e1', border: '1.5px solid #f0d98a', borderRadius: 12, padding: '14px 16px', fontSize: 14, color: '#8a6f00' }}>⏳ Кабинет ещё не привязан к вашей карточке у менеджера — после привязки здесь появятся акт сверки и остаток.</div>
+      ) : (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${(data?.transitAgentDebt || 0) > 0 ? 5 : 4}, 1fr)`, gap: 10, marginBottom: 16 }}>
-            {tile('ВЫ ДОЛЖНЫ', fmtMoney(debt, cur), '#c1121c', '#fff')}
-            {tile('ВОЗВРАТЫ', fmtMoney(returns, cur), '#c0532a', returns > 0 ? '#fff8f5' : '#fff')}
-            {tile('ОПЛАЧЕНО', fmtMoney(paid, cur), '#2e8a5e', '#fff')}
-            {tile('МЫ ДОЛЖНЫ', fmtMoney(weOwe, cur), '#2e8a5e', weOwe > 0 ? '#f0f8f2' : '#fff')}
-            {(data?.transitAgentDebt || 0) > 0 && tile(`ДОЛГ ${(data?.transitAgent || '').toUpperCase()}`.trim(), fmtMoney(data?.transitAgentDebt || 0, cur), '#c2570f', '#fff4ea')}
+          <div className="fv-eq">
+            <div className="l"><span className="lb"><span className="sg" /><span>Остаток на начало{act.since ? <small>на {dmy(act.since)}</small> : null}</span></span><b>{bal(act.opening)} {cur}</b></div>
+            <div className="l"><span className="lb"><span className="sg" style={{ color: '#c1121c' }}>＋</span><span>Взяли<small>товар и деньги</small></span></span><b style={{ color: '#c1121c' }}>{m0(act.took)} {cur}</b></div>
+            <div className="l"><span className="lb"><span className="sg" style={{ color: '#2e8a5e' }}>−</span><span>Дали<small>оплата, возврат, товар</small></span></span><b style={{ color: '#2e8a5e' }}>{m0(act.gave)} {cur}</b></div>
+            <div className="l res" style={{ color: resColor }}><span className="lb"><span className="sg">=</span><span>Остаток<small style={{ color: resColor, fontWeight: 700 }}>{resLabel}{act.to ? ` · на ${dmy(act.to)}` : ''}</small></span></span><b>{m0(closing)} {cur}</b></div>
           </div>
           {payAccounts.length > 0 && (
-            <button onClick={openPay} style={{ width: '100%', background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 12, padding: '14px 16px', fontSize: 16, fontWeight: 700, marginBottom: 16, cursor: 'pointer' }}>
+            <button onClick={openPay} style={{ width: '100%', background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 12, padding: '14px 16px', fontSize: 16, fontWeight: 700, marginBottom: 14, cursor: 'pointer' }}>
               🏦 Отправить оплату
             </button>
           )}
-          {returns > 0 && <div style={{ background: '#fff8f5', border: '1.5px solid #f3c8b0', borderRadius: 12, padding: '12px 16px', marginBottom: 16, fontSize: 14, color: '#c0532a' }}>↩ Возвраты на <b>{fmtMoney(returns, cur)}</b> уже вычтены из вашего долга.</div>}
-          {!data?.configured && <div style={{ background: '#fdf8e1', border: '1.5px solid #f0d98a', borderRadius: 12, padding: '14px 16px', marginBottom: 16, fontSize: 14, color: '#8a6f00' }}>⏳ Финансовый учёт настраивается. Здесь появятся ваш долг, оплаты и остаток.</div>}
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#5f5952', letterSpacing: '.04em', marginBottom: 8 }}>ОПЕРАЦИИ</div>
-          {(!data || data.transactions.length === 0) ? <div style={{ background: '#fff', borderRadius: 12, padding: 28, textAlign: 'center', color: '#5f5952', fontSize: 14, boxShadow: '0 0 0 1px #e6e2dc' }}>Пока нет операций</div>
-            : <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>{data.transactions.map(t => (
-              <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#fff', borderRadius: 10, padding: '10px 14px', boxShadow: '0 0 0 1px #e6e2dc' }}>
-                <span style={{ fontSize: 18 }}>{iconFor(t.kind)}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>{t.label}{t.number ? <span style={{ color: '#837c72', fontWeight: 500, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}> · {t.number}</span> : null}</div>
-                  <div style={{ fontSize: 12, color: '#5f5952' }}>{fmtDate(t.date)}</div>
-                </div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: t.sign === '-' ? '#2e8a5e' : '#c1121c' }}>{t.sign}{fmtMoney(t.amount, cur)}</div>
+          {(data?.transitAgentDebt || 0) > 0 && <div style={{ background: '#fff4ea', border: '1.5px solid #f3c8a0', borderRadius: 12, padding: '10px 14px', marginBottom: 14, fontSize: 14, color: '#c2570f' }}>Долг {data?.transitAgent || 'сквозного агента'}: <b>{fmtMoney(data?.transitAgentDebt || 0, cur)}</b> — в акт не входит.</div>}
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#5f5952', letterSpacing: '.04em', marginBottom: 8 }}>АКТ СВЕРКИ · {act.rows.length} стр.</div>
+          <div className="fv-act">
+            <div className="r h"><span className="d">Дата</span><span className="t">Документ</span><span className="n">＋ Взяли</span><span className="n">− Дали</span><span className="n">= Остаток</span></div>
+            <div className="r"><span className="d">{dmy(act.since)}</span><span className="t">Остаток на начало</span><span className="n" /><span className="n" /><span className="n" style={{ fontWeight: 700 }}>{bal(act.opening)}</span></div>
+            {act.rows.length === 0 && <div style={{ padding: '18px 14px', textAlign: 'center', color: '#5f5952', fontSize: 14, borderBottom: '1px solid #f1efec' }}>За этот период движений нет</div>}
+            {act.rows.map((r, i) => (
+              <div className="r" key={i}>
+                <span className="d">{dmy(r.date)}</span>
+                <span className="t">{r.title}{r.number ? <small> · {r.number}</small> : null}</span>
+                <span className="n" style={{ color: '#c1121c', fontWeight: 600 }}>{r.took > 0 ? '＋' + m0(r.took) : r.gave > 0 ? '' : '0'}</span>
+                <span className="n" style={{ color: '#2e8a5e', fontWeight: 600 }}>{r.gave > 0 ? '−' + m0(r.gave) : ''}</span>
+                <span className="n" style={{ fontWeight: 700 }}>{bal(r.balance)}</span>
               </div>
-            ))}</div>}
+            ))}
+            <div className="r f"><span className="d" /><span className="t">Итого</span><span className="n" style={{ color: '#c1121c' }}>＋{m0(act.took)}</span><span className="n" style={{ color: '#2e8a5e' }}>−{m0(act.gave)}</span><span className="n" style={{ color: resColor }}>{bal(closing)}</span></div>
+          </div>
         </>
       )}
 

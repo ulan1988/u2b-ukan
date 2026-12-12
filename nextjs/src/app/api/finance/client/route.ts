@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { summary, contragentLedger } from '@/services/finance.service'
+import { summary, contragentLedger, clientAct } from '@/services/finance.service'
 import { contragentOpening } from '@/repositories/finance.repo'
 import { resolveTarget } from '@/services/auth.service'
 import { sessionFromRequest } from '@/lib/auth'
@@ -22,16 +22,19 @@ async function payAccountsFor(orgId: string) {
 export async function GET(req: NextRequest) {
   const s = await sessionFromRequest(req)
   if (!s) return NextResponse.json({ error: 'Не авторизован' }, { status: 401 })
-  const t = await resolveTarget(s, new URL(req.url).searchParams.get('uid'))
+  const q = new URL(req.url).searchParams
+  const t = await resolveTarget(s, q.get('uid'))
+  const day = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined)
 
   // Точный путь: кабинет привязан к контрагенту → полная выписка по нему.
   if (t.contragentId) {
     const opening = await contragentOpening(t.orgId, t.contragentId)
-    const [ledger, payAccounts] = await Promise.all([
+    const [ledger, payAccounts, act] = await Promise.all([
       contragentLedger(t.orgId, t.contragentId, opening),
       payAccountsFor(t.orgId),
+      clientAct(t.contragentId, day(q.get('from')), day(q.get('to'))),   // акт сверки: + взяли − дали = остаток
     ])
-    return NextResponse.json({ ...ledger, payAccounts })
+    return NextResponse.json({ ...ledger, payAccounts, act })
   }
 
   // Фолбэк (старые кабинеты без привязки): долг по совпадению имени.
