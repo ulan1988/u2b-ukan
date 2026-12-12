@@ -120,9 +120,9 @@ export default function FinanceView({ uid }: { uid?: string }) {
           <div style={{ fontSize: 13, fontWeight: 700, color: '#5f5952', letterSpacing: '.04em', marginBottom: 8 }}>АКТ СВЕРКИ · {act.rows.length} стр.</div>
           <div className="fv-act">
             <div className="r h"><span className="d">Дата</span><span className="t">Документ</span><span className="n">＋ Взяли</span><span className="n">− Дали</span><span className="n">= Остаток</span></div>
-            <div className="r"><span className="d">{dmy(act.since)}</span><span className="t">Остаток на начало</span><span className="n" /><span className="n" /><span className="n" style={{ fontWeight: 700 }}>{bal(act.opening)}</span></div>
             {act.rows.length === 0 && <div style={{ padding: '18px 14px', textAlign: 'center', color: '#5f5952', fontSize: 14, borderBottom: '1px solid #f1efec' }}>За этот период движений нет</div>}
-            {act.rows.map((r, i) => (
+            {/* последнее — первым (слово владельца 12.12.2026): сверху свежая строка с текущим остатком, внизу остаток на начало */}
+            {[...act.rows].reverse().map((r, i) => (
               <div className="r" key={i}>
                 <span className="d">{dmy(r.date)}</span>
                 <span className="t">{r.title}{r.number ? <small> · {r.number}</small> : null}</span>
@@ -131,6 +131,7 @@ export default function FinanceView({ uid }: { uid?: string }) {
                 <span className="n" style={{ fontWeight: 700 }}>{bal(r.balance)}</span>
               </div>
             ))}
+            <div className="r"><span className="d">{dmy(act.since)}</span><span className="t">Остаток на начало</span><span className="n" /><span className="n" /><span className="n" style={{ fontWeight: 700 }}>{bal(act.opening)}</span></div>
             <div className="r f"><span className="d" /><span className="t">Итого</span><span className="n" style={{ color: '#c1121c' }}>＋{m0(act.took)}</span><span className="n" style={{ color: '#2e8a5e' }}>−{m0(act.gave)}</span><span className="n" style={{ color: resColor }}>{bal(closing)}</span></div>
           </div>
         </>
