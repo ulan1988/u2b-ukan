@@ -52,7 +52,7 @@ export async function masterShift(orgId: string, date: string) {
     left join lateral (select dl2.price::float price from document_lines dl2 join documents d2 on d2.id = dl2.document_id
       where d2.org_id = o.org_id and d2.type = 'purchase' and d2.status = 'posted' and dl2.product_id = p.product_id and dl2.price > 0 and dl2.width_cm is null
       order by (d2.date <= coalesce(ld.date, current_date)) desc, d2.date desc, d2.created_at desc limit 1) oc on true
-    where p.card_id = any(${ids}) order by p.id
+    where p.card_id = any(${ids}) order by p.card_id, coalesce(nullif(substring(p.id from '-P([0-9]+)$'), '')::int, 1000000), p.id
   ` as unknown as Array<any> : []
   for (const c of cards) (c as any).lines = lines.filter((l: any) => l.cardId === c.id)
   // ПОГАШЕННЫЙ ДОЛГ ЧЕКА (правило владельца 25.11.2026: «почему не был погашен долг — мы погасили через наличку»).

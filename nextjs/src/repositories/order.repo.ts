@@ -168,9 +168,15 @@ export const ordersForClient = (_orgId: string, userId: string, contragentId?: s
       : eq(orders.fromId, userId),
   ).orderBy(desc(orders.createdAt))
 
+// ПОРЯДОК ПОЗИЦИЙ = ПОРЯДОК, В КОТОРОМ ИХ НАБРАЛИ (слово владельца 12.12.2026: «его список в перемешку становится… он же
+// выбирает по порядку»). Номер позиции живёт в хвосте id («…-P12»), а id — текст: сортировка по тексту ставила P10…P14
+// раньше P2, и заявка из 10+ позиций читалась вперемешку — в карточке, на доске логиста и в накладной (её строки идут
+// в порядке позиций). Сортируем по ЧИСЛУ после «-P»; id без такого хвоста — в конец.
+export const posNum = sql`coalesce(nullif(substring(${orderPositions.id} from '-P([0-9]+)$'), '')::int, 1000000)`
+
 export const positionsByCards = (cardIds: string[]) =>
   cardIds.length
-    ? db.select().from(orderPositions).where(inArray(orderPositions.cardId, cardIds)).orderBy(orderPositions.id)
+    ? db.select().from(orderPositions).where(inArray(orderPositions.cardId, cardIds)).orderBy(orderPositions.cardId, posNum, orderPositions.id)
     : Promise.resolve([] as any[])
 
 // ПОЛУЧАТЕЛИ ЗАКУПА: закуп собирается из заявок клиентов (procurement_links →
@@ -216,7 +222,7 @@ export const getOrder = (id: string) =>
   db.select().from(orders).where(eq(orders.id, id)).limit(1)
 
 export const positionsByCard = (cardId: string) =>
-  db.select().from(orderPositions).where(eq(orderPositions.cardId, cardId)).orderBy(orderPositions.id)
+  db.select().from(orderPositions).where(eq(orderPositions.cardId, cardId)).orderBy(posNum, orderPositions.id)
 
 // История для вкладки «🕘 История» доски логиста: журнал сразу по набору карточек + когда и кем созданы.
 export const historyByCards = (ids: string[]) => ids.length
@@ -266,7 +272,7 @@ export const positionsForLogist = (orgIds: string[], userId: string, all = false
         and(eq(orderPositions.respUserId, userId), inArray(orders.screen, ['outgoing', 'reception', 'incoming', 'bookkeeping', 'archive'])),
         and(isNull(orderPositions.respUserId), eq(orders.screen, 'outgoing')),
       ),
-    )).orderBy(desc(orders.createdAt))
+    )).orderBy(desc(orders.createdAt), orders.id, posNum, orderPositions.id)
 
 // Заказы филиала, выполненные для головного («Выполнено филиалом»): логисту они нужны
 // как справка — в доске это отдельная свёрнутая колонка. К позициям логиста не привязаны,
@@ -276,7 +282,7 @@ export const branchDoneForBoard = (orgId: string) =>
     .from(orderPositions).innerJoin(orders, eq(orderPositions.cardId, orders.id))
     .where(and(eq(orders.orgId, orgId), eq(orders.source, 'branch_done'), eq(orders.isCancelled, false),
       sql`${orders.createdAt} > now() - interval '21 days'`))
-    .orderBy(desc(orders.createdAt))
+    .orderBy(desc(orders.createdAt), orders.id, posNum, orderPositions.id)
 
 // Чек кассы по ключу устройства (не отменённый) — защита от повторного пробития одного и того же чека.
 export const findByClientKey = (orgId: string, key: string) =>
@@ -398,7 +404,7 @@ export async function accountingCardsOfDay(orgId: string, day: string, userId: s
 export async function branchWorkForBoard(orgId: string) {
   return await sqlClient`
     select o.id, o.prod_phase ph, o.status, o.from_name, o.comment, (o.created_at at time zone 'UTC') cr, c.name cag, og.name org,
-      coalesce((select json_agg(json_build_object('p', p.id, 'n', coalesce(p.name1c, p.oral, '—'), 'q', p.qty, 'u', p.unit) order by p.id)
+      coalesce((select json_agg(json_build_object('p', p.id, 'n', coalesce(p.name1c, p.oral, '—'), 'q', p.qty, 'u', p.unit) order by coalesce(nullif(substring(p.id from '-P([0-9]+)$'), '')::int, 1000000), p.id)
         from order_positions p where p.card_id = o.id), '[]'::json) items
     from orders o join organizations og on og.id = o.org_id and og.kind = 'producer_seller'
     left join contragents c on c.id = o.contact_id
