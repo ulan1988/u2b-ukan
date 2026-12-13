@@ -276,7 +276,7 @@ export async function ensurePendingHqOrder(cardId: string, actor?: Session | nul
   // Новая заявка филиала → админам головного (как любая новая заявка кабинета).
   if (mirrorId && !had) {
     const org = await refsRepo.orgById(order.orgId)
-    try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(hq.id, `🆕 Заявка филиала «${(org as any)?.name || ''}» ${cardId} — долг к головному`, mirrorId) } catch { }
+    try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(hq.id, `🆕 Заявка филиала «${(org as any)?.name || ''}» ${cardId} — долг к головному`, mirrorId, undefined, { items: true }) } catch { }
   }
   return mirrorId
 }

@@ -265,7 +265,7 @@ export async function createOrder(i: z.infer<typeof createOrderSchema>, actor?: 
   }
   // Новая заявка из кабинета/сайта → уведомить админов.
   if (i.source === 'cabinet' || i.source === 'external') {
-    try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(orgId, `🆕 Новая заявка ${id} от ${fromName || 'клиента'}`, id) } catch {}
+    try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(orgId, `🆕 Новая заявка ${id} от ${fromName || 'клиента'}`, id, undefined, { items: true }) } catch {}
   }
   // 📞 Новый заказ касается кабинета производителя (Нипа) — «звонок» в его кабинет (branchCall.service).
   try { const { ringBranchForCard } = await import('./branchCall.service'); await ringBranchForCard(id) } catch (e) { console.error('ring', id, e) }
@@ -415,6 +415,22 @@ async function aliasFinder() {
   for (const r of rows as any[]) { const a = aliasWithColor(r.name, r.alias); if (!a) continue; byId.set(String(r.id), a); byName.set(nm(r.name), a) }
   return (productId: any, name: any): string | undefined =>
     byName.get(nm(name)) || (!nm(name) && productId ? byId.get(String(productId)) : undefined) || undefined
+}
+
+// СОСТАВ КАРТОЧКИ ПРЯМО В УВЕДОМЛЕНИИ НА ТЕЛЕФОН (слово владельца 13.12.2026: «чтобы мог сразу оттуда увидеть состав,
+// не открывая приложение»). Строка на позицию: наше имя (алиас с цветом, как в копии карточки) — кол-во ед., в порядке набора.
+// `only` — показать только эти позиции (звонок кабинету: только его товар).
+export async function cardPushItems(cardId: string, only?: Array<{ id: string }>, max = 10) {
+  const [all, ali] = await Promise.all([only ? Promise.resolve(only as any[]) : repo.positionsByCard(cardId), aliasFinder()])
+  const q = (n: any) => { const v = Number(n) || 0; return Number.isInteger(v) ? String(v) : String(Math.round(v * 1000) / 1000).replace('.', ',') }
+  const lines = (all as any[]).map(p => {
+    const name = String(p.name1c || p.oral || '').trim()
+    const w = p.widthCm != null && Number(p.widthCm) > 0 && !/\d\s*см\s*$/i.test(name) ? ` ${q(p.widthCm)} см` : ''
+    // у изделия ед. «см» — это ширина, а количество в штуках
+    const u = /^изделие/i.test(name) && /^см$/i.test(String(p.unit || '')) ? 'шт' : (p.unit || 'шт')
+    return `• ${ali(p.productId, name) || name}${w} — ${q(p.qty)} ${u}`
+  })
+  return { count: lines.length, text: lines.slice(0, max).join('\n') + (lines.length > max ? `\n…и ещё ${lines.length - max} поз.` : '') }
 }
 
 async function withPositions(rows: any[]) {

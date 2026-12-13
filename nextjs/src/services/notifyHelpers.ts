@@ -11,7 +11,7 @@ import { notify } from './notification.service'
 
 const ADMIN_ROLES = ['admin', 'super_admin', 'bookkeeper']
 
-export async function notifyAdmins(orgId: string, text: string, cardId?: string, exceptUserId?: string) {
+export async function notifyAdmins(orgId: string, text: string, cardId?: string, exceptUserId?: string, opts?: { items?: boolean }) {
   const [hq] = await db.select({ id: organizations.id }).from(organizations)
     .where(and(eq(organizations.kind, 'hq'), eq(organizations.archived, false))).limit(1)
   const conds: any[] = [
@@ -23,7 +23,7 @@ export async function notifyAdmins(orgId: string, text: string, cardId?: string,
     .where(and(eq(users.active, true), or(...conds)))
   let ids = Array.from(new Set(rows.map(r => r.id)))
   if (exceptUserId) ids = ids.filter(id => id !== exceptUserId)
-  await notify(ids, text, cardId)
+  await notify(ids, text, cardId, opts)
 }
 
 export async function notifyUser(userId: string, text: string, cardId?: string) {

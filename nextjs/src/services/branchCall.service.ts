@@ -29,10 +29,12 @@ export async function ringBranchForCard(cardId: string) {
       : positions.filter(p => (p.supplierId ? mine.has(p.supplierId) : Number(p.leg) === 1))
     if (!myPos.length) continue
     const client = (o.contactId && cags.find(c => c.id === o.contactId)?.name) || o.fromName || 'заказчика'
-    const list = myPos.slice(0, 3).map(p => `${p.name1c || p.oral} ×${Number(p.qty)}`).join(', ')
+    // Состав целиком, строкой на позицию (слово владельца 13.12.2026: видно в уведомлении, не открывая приложение).
+    const { cardPushItems } = await import('./order.service')
+    const items = await cardPushItems(cardId, myPos)
     await sendPushToUsers([u.id], {
       title: `📞 Заказ от ${client}`,
-      body: `${myPos.length} поз.: ${list}${myPos.length > 3 ? ` и ещё ${myPos.length - 3}` : ''}`,
+      body: `${items.count} поз.:\n${items.text}`,
       url: `/branch/${u.slug}?call=${encodeURIComponent(cardId)}`, cardId, call: true,
     })
     rang++
