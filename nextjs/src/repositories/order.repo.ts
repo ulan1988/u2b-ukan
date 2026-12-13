@@ -295,6 +295,18 @@ export const findByClientKey = (orgId: string, key: string) =>
 export const updateOrder = (id: string, patch: Partial<typeof orders.$inferInsert>) =>
   db.update(orders).set({ ...patch, updatedAt: sql`now()` }).where(eq(orders.id, id)).returning()
 
+// СКВОЗНОЙ ЗАКУП ПОД ЗАЯВКОЙ (слово владельца 13.12.2026: «получить от него товар мы не будем… прямой будет доставлять
+// кому надо без внесения товара в склад»). Товары, которые для этой продажи куплены СКВОЗНОЙ строкой: закуп автозакупа
+// под заявку (procurement_links) или мать прямого заказа (ЗКП → ПРД, parent_card_id). Продажа таких строк идёт мимо склада.
+export async function transitBuyKeys(saleCardId: string, parentCardId: string | null) {
+  const rows = await sqlClient`
+    select distinct pp.product_id::text pid, lower(trim(coalesce(nullif(pp.name1c, ''), pp.oral, ''))) nm
+    from order_positions pp join orders pc on pc.id = pp.card_id
+    where pc.kind = 'purchase' and pc.is_cancelled = false and (pp.transit or pc.transit)
+      and (pc.id in (select purchase_card_id from procurement_links where sale_card_id = ${saleCardId}) or pc.id = ${parentCardId || ''})` as unknown as Array<{ pid: string | null; nm: string }>
+  return { ids: new Set(rows.map(r => r.pid).filter(Boolean) as string[]), names: new Set(rows.map(r => r.nm).filter(Boolean)) }
+}
+
 export const updatePosition = (id: string, patch: Partial<typeof orderPositions.$inferInsert>) =>
   db.update(orderPositions).set({ ...patch, updatedAt: sql`now()` }).where(eq(orderPositions.id, id)).returning()
 

@@ -42,9 +42,11 @@ export async function contragentLedger(orgId: string, contragentId: string, open
     finRepo.contragentDocs(orgId, contragentId),
     finRepo.contragentPayments(orgId, contragentId),
   ])
-  // Транзит-ЗАКУП (приходная поставщику) НЕ в финансе — это долг «сквозного агента» перед
-  // поставщиком, не наш. Транзит-ПРОДАЖА (заказчику) остаётся реальным долгом (он должен нам).
-  const realDocs = docs.filter(d => !(d.transit && d.type === 'purchase'))
+  // СКВОЗНАЯ ПРИХОДНАЯ = ВЗАИМОРАСЧЁТ (слово владельца 13.12.2026: «если Базар Нипа поставщик — будет как взаиморасчёт»):
+  // склад она не трогает, но долг перед поставщиком наш и входит в выписку. Отдельно («сквозной агент») — только когда
+  // в карточке указан агент (transit_agent): тогда долг перед поставщиком его, не наш.
+  const agentDoc = (d: any) => d.transit && d.type === 'purchase' && !!d.transitAgent
+  const realDocs = docs.filter(d => !agentDoc(d))
   const sum = (t: string) => realDocs.filter(d => d.type === t).reduce((s, d) => s + d.total, 0)
   const payIn = pays.filter(p => p.direction === 'in').reduce((s, p) => s + p.amount, 0)
   const payOut = pays.filter(p => p.direction === 'out').reduce((s, p) => s + p.amount, 0)
@@ -52,7 +54,7 @@ export async function contragentLedger(orgId: string, contragentId: string, open
   const theyOwe = (opening > 0 ? opening : 0) + sales - retIn - payIn      // их долг нам
   const weOwe = (opening < 0 ? -opening : 0) + purchases - retOut - payOut // мы им должны
   // Инфо-блок «Сквозной агент»: транзитный долг перед этим поставщиком (не в финансе).
-  const transitDocs = docs.filter(d => d.transit && d.type === 'purchase')
+  const transitDocs = docs.filter(d => agentDoc(d))
   const transitDebt = transitDocs.reduce((s, d) => s + d.total, 0)
   const transitAgent = Array.from(new Set(transitDocs.map(d => d.transitAgent).filter(Boolean))).join(', ')
 
@@ -122,10 +124,11 @@ export async function contragentReconciliation(orgId: string, contragentId: stri
       : r.title,
   }))
   const inc = (t: string) => t === 'sale' || t === 'return_out'
-  // Транзит-закуп (поставщику) не входит в акт сверки — отдельно (инфо «сквозной агент»).
-  // Транзит-продажа заказчику остаётся в акте (реальный долг покупателя).
-  const realDocs = (docs as any[]).filter(d => !(d.transit && d.type === 'purchase'))
-  const transitDocs = (docs as any[]).filter(d => d.transit && d.type === 'purchase')
+  // Сквозная приходная — взаиморасчёт, входит в акт (слово владельца 13.12.2026). Вне акта — только долг сквозного
+  // АГЕНТА (в карточке указан transit_agent): это его долг перед поставщиком, не наш. Так акт совпадает со списком долгов.
+  const agentDoc = (d: any) => d.transit && d.type === 'purchase' && !!d.transitAgent
+  const realDocs = (docs as any[]).filter(d => !agentDoc(d))
+  const transitDocs = (docs as any[]).filter(d => agentDoc(d))
   const transitAgentDebt = transitDocs.reduce((s, d) => s + Number(d.total || 0), 0)
   const transitAgent = Array.from(new Set(transitDocs.map(d => d.transitAgent).filter(Boolean))).join(', ')
   const mv = [

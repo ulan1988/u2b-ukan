@@ -54,6 +54,21 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
   // не трогается по строке) + поставщику приходная (долг сквозного агента, не наш финанс);
   // у закупа — отдельная приходная без склада. Обычные строки — как всегда, со складом.
   const cardTransit = !!(o as any).transit
+  // Строка продажи, под которую товар куплен СКВОЗНЫМ закупом (Базар Нипа и т.п.), тоже сквозная: товар едет от
+  // поставщика прямо заказчику, Центр-Склад не трогаем (иначе выходил минус, ПР-0191-131226). Вторую приходную
+  // поставщику по ней НЕ выписываем — её уже выписал сам закуп.
+  const viaBuy = new Set<string>()
+  if (o.kind === 'sale') {
+    const tb = await orderRepo.transitBuyKeys(o.id, (o as any).parentCardId || null).catch(() => ({ ids: new Set<string>(), names: new Set<string>() }))
+    let marked = 0
+    for (const p of withProd) {
+      const nm = String(p.name1c || p.oral || '').trim().toLowerCase()
+      if (!((p.productId && tb.ids.has(String(p.productId))) || (nm && tb.names.has(nm)))) continue
+      viaBuy.add(p.id)   // и при повторной проводке (после шага назад) — иначе выписалась бы вторая приходная поставщику
+      if (!(p as any).transit) { (p as any).transit = true; marked++; await orderRepo.updatePosition(p.id, { transit: true } as any) }
+    }
+    if (marked) await orderRepo.insertHistory({ cardId, action: 'invoice', detail: `Сквозной закуп: ${marked} поз. мимо склада (Центр-Склад не тронут)`, userName: actor?.name || 'Система' })
+  }
   const isTransit = (p: any) => cardTransit || !!(p as any).transit
   const mkLine = (p: any, price: number, transit: boolean) => ({ productId: p.productId as string, qty: Number(p.qty), price, unit: p.unit || 'шт', sourcePosId: p.id, name: p.name1c || p.oral, widthCm: p.widthCm, transit })
 
@@ -143,7 +158,7 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
 
     // Сквозные строки → приходная(ые) поставщику по costPrice (долг сквозного агента, не наш финанс).
     const bySupplier = new Map<string, any[]>()
-    for (const p of transitPos) { const sid = p.supplierId as string | null; if (!sid) continue; const a = bySupplier.get(sid) || []; a.push(p); bySupplier.set(sid, a) }
+    for (const p of transitPos) { if (viaBuy.has(p.id)) continue; const sid = p.supplierId as string | null; if (!sid) continue; const a = bySupplier.get(sid) || []; a.push(p); bySupplier.set(sid, a) }
     for (const [sid, ps] of Array.from(bySupplier.entries())) {
       if (await ownWarehouseOf(sid)) continue   // поставщик — наш склад: приходной нет
       const input2: any = { orgId: o.orgId, contragentId: sid, warehouseId: wh.id, lines: ps.map(p => mkLine(p, Number(p.costPrice) || 0, true)), date: acceptDate, sourceOrderId: o.id, projectId, comment: `Сквозная · закуп у поставщика (транзит к заказчику) · ${o.id}`, noStock: true, transit: true, transitAgent }
