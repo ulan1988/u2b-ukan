@@ -265,7 +265,7 @@ export async function createOrder(i: z.infer<typeof createOrderSchema>, actor?: 
   }
   // Новая заявка из кабинета/сайта → уведомить админов.
   if (i.source === 'cabinet' || i.source === 'external') {
-    try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(orgId, `🆕 Новая заявка ${id} от ${fromName || 'клиента'}`, id, undefined, { items: true }) } catch {}
+    try { const { notifyAdmins } = await import('./notifyHelpers'); await notifyAdmins(orgId, `🆕 Новая заявка ${id} от ${fromName || 'клиента'}`, id, actor?.id, { items: true }) } catch {}
   }
   // 📞 Новый заказ касается кабинета производителя (Нипа) — «звонок» в его кабинет (branchCall.service).
   try { const { ringBranchForCard } = await import('./branchCall.service'); await ringBranchForCard(id) } catch (e) { console.error('ring', id, e) }
