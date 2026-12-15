@@ -50,3 +50,13 @@ export const mergeDocsSchema = z.object({
   ids: z.array(z.string().uuid()).min(1, 'Выберите накладные'),
 })
 export type MergeDocsInput = z.infer<typeof mergeDocsSchema>
+
+// Перепривязка партии приходной: какой товар, у какой расходной забрать (пусто — свободный остаток партии),
+// какой расходной отдать и сколько (пусто — сколько получится).
+export const relinkLotSchema = z.object({
+  productId: z.string().uuid('Не указан товар'),
+  fromSaleId: z.string().uuid().nullable().optional(),
+  toSaleId: z.string().uuid('Выберите расходную'),
+  qty: z.number().positive().optional(),
+})
+export type RelinkLotInput = z.infer<typeof relinkLotSchema>

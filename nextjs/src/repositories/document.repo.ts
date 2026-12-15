@@ -558,3 +558,70 @@ export async function applyMergeHead(targetId: string, number: string, total: nu
   await sqlClient`update documents set number = ${number}, total = ${String(total)},
       in_number = ${inNumber}, comment = ${comment} where id = ${targetId}`
 }
+
+// ── ПЕРЕПРИВЯЗКА ПАРТИИ (слово владельца 15.12.2026: «если бы заказчика смогли менять… с домино, конечно») ──────────
+// «Заказчик» приходной — не поле, а расчёт: покупатель расходной, списавшей товар этой партии (doc_links).
+// Меняем не покупателя, а ЧЬЯ ЭТО ПАРТИЯ: связка переезжает на другую расходную того же товара, та отдаёт взамен свою.
+// Долги, склад и деньги при этом не меняются.
+
+// Товары приходной: сколько куплено и по какой цене (средняя по строкам товара).
+export const lotLines = (docId: string) => sqlClient`
+  select l.product_id::text as "productId", max(coalesce(nullif(l.name, ''), p.name, '')) as name,
+         sum(l.qty)::float as qty, (case when sum(l.qty) > 0 then sum(l.amount) / sum(l.qty) else 0 end)::float as price,
+         min(l.sort_order) as so
+  from document_lines l left join products p on p.id = l.product_id
+  where l.document_id = ${docId} and l.product_id is not null
+  group by l.product_id order by so, name` as unknown as Promise<Array<{ productId: string; name: string; qty: number; price: number }>>
+
+// Расходные, списавшие партию этой приходной (по товарам).
+export const lotSales = (docId: string) => sqlClient`
+  select k.product_id::text as "productId", s.id::text as "saleId", s.number, to_char(s.date, 'YYYY-MM-DD') as date,
+         coalesce(c.name, '—') as buyer, sum(k.qty)::float as qty
+  from doc_links k join documents s on s.id = k.sale_doc_id left join contragents c on c.id = s.contragent_id
+  where k.purchase_doc_id = ${docId} and s.status <> 'cancelled'
+  group by k.product_id, s.id, s.number, s.date, c.name order by s.date, s.number` as unknown as
+  Promise<Array<{ productId: string; saleId: string; number: string; date: string; buyer: string; qty: number }>>
+
+// Кому можно отдать партию: проведённые расходные этой орг с тем же товаром (сквозные — мимо склада, партию не берут).
+// fromThis — сколько расходная уже берёт из этой партии; lots — чьи партии она берёт сейчас.
+export const lotCandidates = (orgId: string, docId: string, productId: string) => sqlClient`
+  select s.id::text as "saleId", s.number, to_char(s.date, 'YYYY-MM-DD') as date, coalesce(c.name, '—') as buyer,
+         sum(l.qty)::float as sold,
+         coalesce((select sum(k.qty) from doc_links k where k.sale_doc_id = s.id and k.product_id = ${productId} and k.purchase_doc_id = ${docId}), 0)::float as "fromThis",
+         coalesce((select sum(k.qty) from doc_links k where k.sale_doc_id = s.id and k.product_id = ${productId} and k.purchase_doc_id <> ${docId}), 0)::float as "fromOther",
+         (select string_agg(x.t, '; ') from (
+            select pd.number || ' · ' || coalesce(pc.name, '—') || ' · ' || trim(to_char(sum(k.qty), 'FM999999990.###')) as t
+            from doc_links k join documents pd on pd.id = k.purchase_doc_id left join contragents pc on pc.id = pd.contragent_id
+            where k.sale_doc_id = s.id and k.product_id = ${productId} and k.purchase_doc_id <> ${docId}
+            group by pd.number, pc.name, pd.date order by pd.date) x) as lots
+  from documents s join document_lines l on l.document_id = s.id and l.product_id = ${productId}
+  left join contragents c on c.id = s.contragent_id
+  where s.org_id = ${orgId} and s.type = 'sale' and s.status = 'posted' and coalesce(s.transit, false) = false
+  group by s.id, s.number, s.date, c.name
+  order by s.date desc, s.number limit 400` as unknown as
+  Promise<Array<{ saleId: string; number: string; date: string; buyer: string; sold: number; fromThis: number; fromOther: number; lots: string | null }>>
+
+// Сколько товара в расходной (по строкам).
+export async function soldQtyInDoc(docId: string, productId: string): Promise<number> {
+  const r = await sqlClient`select coalesce(sum(qty), 0)::float as q from document_lines where document_id = ${docId} and product_id = ${productId}` as unknown as Array<{ q: number }>
+  return Number(r[0]?.q) || 0
+}
+
+// Все связки товара, где участвуют эти документы (с любой стороны).
+export const lotLinkRows = (productId: string, docIds: string[]) =>
+  db.select().from(docLinks).where(and(eq(docLinks.productId, productId), or(inArray(docLinks.purchaseDocId, docIds), inArray(docLinks.saleDocId, docIds))))
+
+// Записать перестановку связок одним батчем (либо всё, либо ничего) + журнал документов.
+export async function applyLotRelink(
+  upd: Array<{ id: string; qty: number }>, del: string[],
+  ins: Array<{ purchaseDocId: string; saleDocId: string; productId: string; qty: number }>,
+  hist: Array<typeof documentHistory.$inferInsert>,
+) {
+  const q: any[] = [
+    ...upd.map(u => db.update(docLinks).set({ qty: String(u.qty) }).where(eq(docLinks.id, u.id))),
+    ...(del.length ? [db.delete(docLinks).where(inArray(docLinks.id, del))] : []),
+    ...(ins.length ? [db.insert(docLinks).values(ins.map(i => ({ ...i, qty: String(i.qty) })))] : []),
+    ...(hist.length ? [db.insert(documentHistory).values(hist)] : []),
+  ]
+  if (q.length) await db.batch(q as [any, ...any[]])
+}
