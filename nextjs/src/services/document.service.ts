@@ -489,10 +489,19 @@ export async function updateDocument(id: string, patch: any, actor?: { name?: st
   // головному), а теперь обычный клиент — значит товар к головному не поехал. Его цепочку
   // (зеркальная приходная + её расходная клиенту) сторнируем, иначе у него висит чужой долг.
   let rolledBack: string[] = []
+  let mirrorTo: string | null = null
   if (patch.contragentId && headBefore?.type === 'sale' && String(patch.contragentId) !== String(headBefore.contragentId || '')) {
     const [wasCg] = await docRepo.contragentById(headBefore.contragentId as string)
     const [nowCg] = await docRepo.contragentById(String(patch.contragentId))
-    if ((wasCg as any)?.orgRefId && !(nowCg as any)?.orgRefId) rolledBack = await cancelMirrorBranch(id)
+    const wasOrg = ((wasCg as any)?.orgRefId as string | null) || null
+    const nowOrg = ((nowCg as any)?.orgRefId as string | null) || null
+    if (wasOrg && !nowOrg) rolledBack = await cancelMirrorBranch(id)
+    // ПЕРЕАДРЕСАЦИЯ ИЗ ПРИХОДНОЙ («Заказчик → изменить», 15.12.2026): зеркала ведём в обе стороны — был один филиал,
+    // стал другой → приходная прежнего сторнируется; новый покупатель — наш филиал → у него появляется приходная.
+    if (patch.__remirror) {
+      if (wasOrg && nowOrg && wasOrg !== nowOrg) rolledBack = await cancelMirrorBranch(id)
+      if (nowOrg && nowOrg !== wasOrg && nowOrg !== String(headBefore.orgId)) mirrorTo = nowOrg
+    }
   }
   // ТО ЖЕ В ДРУГУЮ СТОРОНУ — смена ПОСТАВЩИКА приходной (правило 29.11.2026): стоял мост на нашу орг (будто купили
   // у филиала), а на деле поставщик внешний — значит филиал нам ничего не отгружал. Его зеркальную расходную сторнируем
@@ -528,10 +537,20 @@ export async function updateDocument(id: string, patch: any, actor?: { name?: st
   }
   head.total = String(Math.max(0, subtotal - discountSum))
   await docRepo.updateDoc(id, head)
+  if (mirrorTo && headBefore) {
+    const ml = (await docRepo.linesWithProduct(id)).filter(l => l.role === 'main')
+    await mirrorBetweenOrgs({
+      orgId: headBefore.orgId, contragentId: String(patch.contragentId), warehouseId: headBefore.warehouseId,
+      date: head.date || String(headBefore.date).slice(0, 10), forceMirror: true,
+      lines: ml.map(l => ({ productId: l.productId, name: (l as any).name, qty: Number(l.qty), unit: l.unit || 'шт', price: Number(l.price) || 0, amount: Number(l.amount) || 0, widthCm: l.widthCm != null ? Number(l.widthCm) : undefined })),
+    }, { id, number: head.number || headBefore.number }, 'sale')
+  }
   // ДОМИНО ДАТЫ: день накладной тянет за собой её движения склада И зеркальные накладные
   // филиалов. Головной перенёс документ задним числом — филиал должен приходовать тем же
   // днём, иначе остатки и отчёты двух орг разъедутся по дням.
-  const qtyMoved = (qtyChanged.size || swaps.length) ? await applyQtyToChain(id, qtyChanged, swaps, actor) : { moved: [] as string[], skipped: [] as string[] }
+  // __noChain: часть строки увели другому заказчику («Заказчик → изменить» в приходной) — количество меняется только
+  // в ЭТОЙ расходной (и её зеркале у филиала, оно едет ниже), а приходная-основание остаётся как была.
+  const qtyMoved = ((qtyChanged.size || swaps.length) && !patch.__noChain) ? await applyQtyToChain(id, qtyChanged, swaps, actor) : { moved: [] as string[], skipped: [] as string[] }
   const dateMoved: string[] = []
   if (head.date && headBefore && String(head.date) !== String(headBefore.date).slice(0, 10)) {
     await docRepo.setMovementsDate(id, head.date)

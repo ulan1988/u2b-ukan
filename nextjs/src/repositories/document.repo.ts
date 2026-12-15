@@ -586,7 +586,7 @@ export const lotSales = (docId: string) => sqlClient`
 // fromThis — сколько расходная уже берёт из этой партии; lots — чьи партии она берёт сейчас.
 export const lotCandidates = (orgId: string, docId: string, productId: string) => sqlClient`
   select s.id::text as "saleId", s.number, to_char(s.date, 'YYYY-MM-DD') as date, coalesce(c.name, '—') as buyer,
-         sum(l.qty)::float as sold,
+         s.contragent_id::text as "buyerId", sum(l.qty)::float as sold,
          coalesce((select sum(k.qty) from doc_links k where k.sale_doc_id = s.id and k.product_id = ${productId} and k.purchase_doc_id = ${docId}), 0)::float as "fromThis",
          coalesce((select sum(k.qty) from doc_links k where k.sale_doc_id = s.id and k.product_id = ${productId} and k.purchase_doc_id <> ${docId}), 0)::float as "fromOther",
          (select string_agg(x.t, '; ') from (
@@ -599,7 +599,7 @@ export const lotCandidates = (orgId: string, docId: string, productId: string) =
   where s.org_id = ${orgId} and s.type = 'sale' and s.status = 'posted' and coalesce(s.transit, false) = false
   group by s.id, s.number, s.date, c.name
   order by s.date desc, s.number limit 400` as unknown as
-  Promise<Array<{ saleId: string; number: string; date: string; buyer: string; sold: number; fromThis: number; fromOther: number; lots: string | null }>>
+  Promise<Array<{ saleId: string; number: string; date: string; buyer: string; buyerId: string | null; sold: number; fromThis: number; fromOther: number; lots: string | null }>>
 
 // Сколько товара в расходной (по строкам).
 export async function soldQtyInDoc(docId: string, productId: string): Promise<number> {
@@ -625,3 +625,7 @@ export async function applyLotRelink(
   ]
   if (q.length) await db.batch(q as [any, ...any[]])
 }
+
+// Расходная больше не продаёт этот товар (строку увели другому заказчику) — её связки себестоимости по нему снимаем.
+export const dropSaleLinks = (saleDocId: string, productId: string) =>
+  db.delete(docLinks).where(and(eq(docLinks.saleDocId, saleDocId), eq(docLinks.productId, productId)))

@@ -46,5 +46,5 @@ export const mergeDocs = (id: string, ids: string[]) => post(`/api/documents/${i
 
 // Перепривязка партии приходной («изменить заказчика»): что в партии и кому можно отдать; сама перестановка.
 export const lotInfo = (id: string, productId?: string) => getObj(`/api/documents/${id}/lot${productId ? `?productId=${productId}` : ''}`, { ok: false, items: [], candidates: [] } as any)
-export const relinkLot = (id: string, b: { productId: string; fromSaleId?: string | null; toSaleId: string; qty?: number }, dry = false) =>
+export const relinkLot = (id: string, b: { productId: string; fromSaleId?: string | null; toSaleId?: string; toContragentId?: string; qty?: number }, dry = false) =>
   post(`/api/documents/${id}/lot${dry ? '?dry=1' : ''}`, b)

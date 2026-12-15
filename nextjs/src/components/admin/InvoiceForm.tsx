@@ -88,7 +88,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   const [lotSt, setLotSt] = useState<'load' | 'err' | 'ok'>('load')
   const [lotErr, setLotErr] = useState('')
   const [lotItems, setLotItems] = useState<any[]>([])
-  const [lotSrc, setLotSrc] = useState<null | { productId: string; name: string; fromSaleId: string | null; label: string; have: number }>(null)
+  const [lotSrc, setLotSrc] = useState<null | { productId: string; name: string; fromSaleId: string | null; label: string; buyer: string; have: number }>(null)
   const [lotCands, setLotCands] = useState<any[]>([])
   const [lotCSt, setLotCSt] = useState<'load' | 'err' | 'ok'>('load')
   const [lotQ, setLotQ] = useState('')
@@ -435,11 +435,19 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     setLot({ only }); setLotSrc(null); setLotPlan(null); setLotQ(''); setLotSt('load'); setLotErr('')
     const r: any = await lotInfo(id as string)
     if (!r?.ok) { setLotSt('err'); setLotErr(r?.error || 'нет связи'); return }
-    setLotItems(Array.isArray(r.items) ? r.items : []); setLotSt('ok')
+    const items: any[] = Array.isArray(r.items) ? r.items : []
+    setLotItems(items); setLotSt('ok')
+    // Выбирать не из чего (один товар и один, кто его забрал, либо он весь свободен) — сразу «кому отправить».
+    const mine = only ? items.filter(i => i.productId === only) : items
+    if (mine.length === 1) {
+      const it = mine[0]
+      if (it.sales.length === 1 && !(it.free > 0)) await pickLotSrc(it, it.sales[0])
+      else if (!it.sales.length && it.free > 0) await pickLotSrc(it, null)
+    }
   }
   async function pickLotSrc(it: any, sale: any | null) {
     const src = { productId: it.productId, name: it.name, fromSaleId: sale ? sale.saleId : null,
-      label: sale ? sale.buyer + ' · ' + sale.number : 'свободный остаток', have: sale ? Number(sale.qty) || 0 : Number(it.free) || 0 }
+      label: sale ? sale.buyer + ' · ' + sale.number : 'свободный остаток', buyer: sale ? String(sale.buyer || '') : '', have: sale ? Number(sale.qty) || 0 : Number(it.free) || 0 }
     setLotSrc(src); setLotPlan(null); setLotQ(''); setLotCSt('load'); setLotCands([])
     const r: any = await lotInfo(id as string, it.productId)
     if (!r?.ok) { setLotCSt('err'); setLotErr(r?.error || 'нет связи'); return }
@@ -448,7 +456,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   // Домино считает сервер (ничего не пишет): что куда переедет и как изменится себестоимость.
   async function planLot(c: any, qty?: number) {
     if (!lotSrc) return
-    const r: any = await relinkLot(id as string, { productId: lotSrc.productId, fromSaleId: lotSrc.fromSaleId, toSaleId: c.saleId, qty }, true)
+    const r: any = await relinkLot(id as string, { productId: lotSrc.productId, fromSaleId: lotSrc.fromSaleId, toContragentId: c.id, qty }, true)
     if (!r?.ok) { setFlash('⚠ ' + (r?.error || 'Не удалось посчитать')); setTimeout(() => setFlash(''), 5000); return }
     setLotPlan({ ...r.data, cand: c }); setLotQty(String(r.data.qty))
   }
@@ -457,12 +465,12 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     // Количество поменяли, а домино ещё посчитано на прежнее — сначала пересчёт, «Да» нажмут ещё раз.
     if ((Number(lotQty) || 0) !== lotPlan.qty) { await planLot(lotPlan.cand, Number(lotQty) || undefined); return }
     lotLock.current = true; setBusy(true)
-    const r: any = await relinkLot(id as string, { productId: lotSrc.productId, fromSaleId: lotSrc.fromSaleId, toSaleId: lotPlan.cand.saleId, qty: Number(lotQty) || lotPlan.qty })
+    const r: any = await relinkLot(id as string, { productId: lotSrc.productId, fromSaleId: lotSrc.fromSaleId, toContragentId: lotPlan.cand.id, qty: Number(lotQty) || lotPlan.qty })
     lotLock.current = false; setBusy(false)
     if (!r?.ok) { setFlash('⚠ ' + (r?.error || 'Не удалось')); setTimeout(() => setFlash(''), 5000); return }
     setLot(null)
     await reload(); onSaved?.()
-    setFlash('✓ Партия перепривязана: ' + (lotPlan.cand.buyer || '') + ' · ' + lotPlan.cand.number); setTimeout(() => setFlash(''), 4000)
+    setFlash('✓ Отправлено заказчику: ' + (lotPlan.cand.name || '') + (r.data?.saleNumber ? ' · ' + r.data.saleNumber : '')); setTimeout(() => setFlash(''), 5000)
   }
   async function openMerge() {
     setMerging(true); setMPick({}); setMQ('')
@@ -978,19 +986,27 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
         const dmy = (d: any) => { const x = String(d || '').slice(0, 10).split('-'); return x.length === 3 ? x[2] + '.' + x[1] + '.' + x[0] : '' }
         const items = lot.only ? lotItems.filter((i: any) => i.productId === lot.only) : lotItems
         const rowBtn: React.CSSProperties = { padding: '5px 12px', borderRadius: 7, border: '1.5px solid #cfc3ea', background: '#fff', color: '#5b3fa8', cursor: 'pointer', fontWeight: 700, fontSize: 12.5, fontFamily: 'inherit', whiteSpace: 'nowrap' }
-        const cands = lotCands.filter((c: any) => matchWords(lotQ, c.buyer, c.number, dmy(c.date), fmtDate(c.date)))
+        // КОМУ ОТПРАВИТЬ — контрагенты (слово владельца 15.12.2026: «кого тут пишу, тому я отправляю»). Сверху те, кому
+        // этот товар уже отгружен без прихода (расходная без партии); остальные выходят по поиску. Прежнего покупателя и поставщика не показываем.
+        const hasSale = new Map<string, any[]>()
+        for (const c of lotCands) if (c.buyerId && Number(c.sold) - Number(c.fromThis) - Number(c.fromOther) > 0.0005) hasSale.set(c.buyerId, [...(hasSale.get(c.buyerId) || []), c])
+        const who = cagList
+          .filter((c: any) => c.id !== o.contragentId && !c.warehouseRefId && (!lotSrc?.buyer || String(c.name) !== lotSrc.buyer))
+          .filter((c: any) => (lotQ.trim() ? matchWords(lotQ, c.name) : hasSale.has(c.id)))
+          .sort((a: any, b: any) => Number(hasSale.has(b.id)) - Number(hasSale.has(a.id)) || String(a.name).localeCompare(String(b.name), 'ru'))
+          .slice(0, 40)
         return (
           <div onClick={() => setLot(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(23,43,77,.45)', zIndex: 70, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
             <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: 14, width: 'min(720px, 100%)', maxHeight: '84vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <div style={{ padding: '16px 20px', borderBottom: '1px solid #f1efec' }}>
                 <div style={{ fontWeight: 800, fontSize: 16 }}>👤 Заказчик партии {o.number}</div>
                 <div style={{ fontSize: 12.5, color: COLORS.textMuted, marginTop: 4, lineHeight: 1.5 }}>
-                  Заказчик — покупатель расходной, которая забрала товар этой приходной. Отдайте партию другой расходной: прежняя взамен получит её партии. Долги, склад и деньги не меняются.
+                  Напишите, кому отправить товар этой приходной. Если заказчику этот товар уже отгружен без прихода — партия привяжется к той расходной; иначе программа выпишет ему расходную или переадресует ту, что ушла другому. Перед записью окно назовёт, что изменится.
                 </div>
                 {dirtyNow && <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: '#fff4d6', border: '1px solid #ecd58a', color: '#7a5600', fontSize: 12.5, fontWeight: 600, lineHeight: 1.45 }}>
                   ⚠ В накладной есть несохранённые правки (товар, количество или цена). Окно показывает то, что записано в базе. Нажмите «Сохранить» в накладной и откройте «Заказчика» снова — тогда выйдут расходные по новому товару.
                 </div>}
-                {lotSrc && !lotPlan && <input ref={isWideScreen() ? cursorHere : undefined} style={{ ...inp, marginTop: 10 }} placeholder="🔎 покупатель, номер, дата (01.12)…" value={lotQ} onChange={e => setLotQ(e.target.value)} />}
+                {lotSrc && !lotPlan && <input ref={isWideScreen() ? cursorHere : undefined} style={{ ...inp, marginTop: 10 }} placeholder="🔎 кому отправить — начните писать имя…" value={lotQ} onChange={e => setLotQ(e.target.value)} />}
               </div>
               <div style={{ overflowY: 'auto', padding: '10px 14px', flex: 1 }}>
                 {/* ШАГ 1 — кто забрал партию */}
@@ -1008,14 +1024,14 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                         <span style={{ fontWeight: 700, fontSize: 13.5, color: '#5b3fa8' }}>{s.buyer}</span>
                         <span style={{ fontSize: 12.5, color: COLORS.textMuted }}>{s.number} · {dmy(s.date)}</span>
                         <span style={{ marginLeft: 'auto', fontWeight: 700, fontSize: 13.5 }}>{q3(s.qty)}</span>
-                        <button onClick={() => pickLotSrc(it, s)} style={rowBtn}>отдать другому →</button>
+                        <button onClick={() => pickLotSrc(it, s)} style={rowBtn}>отправить другому →</button>
                       </div>
                     ))}
                     {it.free > 0 && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0 0' }}>
                         <span style={{ fontSize: 13.5, color: COLORS.textMuted }}>свободно (никому не ушло)</span>
                         <span style={{ marginLeft: 'auto', fontWeight: 700, fontSize: 13.5 }}>{q3(it.free)}</span>
-                        <button onClick={() => pickLotSrc(it, null)} style={rowBtn}>отдать расходной →</button>
+                        <button onClick={() => pickLotSrc(it, null)} style={rowBtn}>отправить заказчику →</button>
                       </div>
                     )}
                     {!it.sales.length && !(it.free > 0) && <div style={{ fontSize: 12.5, color: COLORS.textMuted, paddingTop: 6 }}>партия никому не привязана</div>}
@@ -1024,30 +1040,29 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 {/* ШАГ 2 — кому отдать */}
                 {lotSrc && !lotPlan && (
                   <>
-                    <div style={{ fontSize: 13, padding: '2px 4px 8px' }}><b>{cleanNm(lotSrc.name)}</b> · {q3(lotSrc.have)} · сейчас: <b>{lotSrc.label}</b>. Кому отдать?</div>
-                    {lotCSt === 'load' && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>⏳ Загружаю расходные с этим товаром…</div>}
-                    {lotCSt === 'err' && <div style={{ padding: 18, color: '#b03020', fontSize: 13 }}>Не удалось загрузить расходные ({lotErr}). <button onClick={() => pickLotSrc({ productId: lotSrc.productId, name: lotSrc.name, free: lotSrc.have }, lotSrc.fromSaleId ? { saleId: lotSrc.fromSaleId, buyer: lotSrc.label.split(' · ')[0], number: lotSrc.label.split(' · ')[1] || '', qty: lotSrc.have } : null)} style={rowBtn}>↻ Повторить</button></div>}
-                    {lotCSt === 'ok' && !lotCands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13, lineHeight: 1.5 }}>Других проведённых расходных с товаром «{cleanNm(lotSrc.name)}» нет — отдать партию некому. Если в приходной стоит не тот товар — сначала замените его (✎ у названия) и сохраните накладную.</div>}
-                    {lotCSt === 'ok' && !!lotCands.length && !cands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13, lineHeight: 1.5 }}>По запросу «{lotQ}» расходных с товаром «{cleanNm(lotSrc.name)}» нет. В списке только те, кому продан именно этот товар: партию можно отдать лишь расходной, где он есть. Если в приходной стоит не тот товар — сначала замените его (✎ у названия) и сохраните накладную.</div>}
-                    {lotCSt === 'ok' && cands.map((c: any) => (
-                      <div key={c.saleId} onClick={() => planLot(c)} style={{ padding: '9px 8px', borderBottom: '1px solid #f6f4f1', cursor: 'pointer' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <span style={{ fontWeight: 700, fontSize: 13.5 }}>{c.buyer}</span>
-                          <span style={{ fontSize: 12.5, color: '#5b3fa8', fontWeight: 600 }}>{c.number}</span>
-                          <span style={{ fontSize: 12.5, color: COLORS.textMuted }}>{dmy(c.date)}</span>
-                          <span style={{ marginLeft: 'auto', fontSize: 12.5, whiteSpace: 'nowrap' }}>продано {q3(c.sold)} · может взять <b>{q3(Math.min(c.can, lotSrc.have))}</b></span>
+                    <div style={{ fontSize: 13, padding: '2px 4px 8px' }}><b>{cleanNm(lotSrc.name)}</b> · {q3(lotSrc.have)} · сейчас: <b>{lotSrc.label}</b>. Кому отправить?</div>
+                    {lotCSt === 'load' && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>⏳ Загружаю заказчиков…</div>}
+                    {lotCSt === 'err' && <div style={{ padding: 18, color: '#b03020', fontSize: 13 }}>Не удалось загрузить ({lotErr}). <button onClick={() => { const it = lotItems.find((i: any) => i.productId === lotSrc.productId); if (it) pickLotSrc(it, lotSrc.fromSaleId ? it.sales.find((x: any) => x.saleId === lotSrc.fromSaleId) || null : null) }} style={rowBtn}>↻ Повторить</button></div>}
+                    {lotCSt === 'ok' && !who.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13, lineHeight: 1.5 }}>{lotQ.trim() ? <>Контрагента «{lotQ}» в списке этой организации нет.</> : <>Начните писать имя заказчика в поиске — выйдут все контрагенты.</>}</div>}
+                    {lotCSt === 'ok' && who.map((c: any) => {
+                      const own = hasSale.get(c.id) || []
+                      return (
+                        <div key={c.id} onClick={() => planLot(c)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 8px', borderBottom: '1px solid #f6f4f1', cursor: 'pointer' }}>
+                          <span style={{ fontWeight: 700, fontSize: 14, overflowWrap: 'anywhere' }}>{c.name}</span>
+                          <span style={{ marginLeft: 'auto', fontSize: 12, color: own.length ? '#2e8a5e' : COLORS.textMuted, textAlign: 'right' }}>
+                            {own.length ? 'ему уже отгружено без прихода: ' + own.map((x: any) => x.number + ' · ' + q3(Number(x.sold) - Number(x.fromThis) - Number(x.fromOther))).join(', ') : lotSrc.fromSaleId ? 'переадресовать ему' : 'выписать ему расходную'}
+                          </span>
+                          <span style={{ color: '#5b3fa8', fontWeight: 700 }}>→</span>
                         </div>
-                        <div style={{ fontSize: 11.5, color: COLORS.textMuted, marginTop: 2, overflowWrap: 'anywhere' }}>
-                          {c.lots ? 'сейчас из: ' + c.lots : c.fromThis > 0 ? 'остальное без партии' : 'сейчас без партии'}{c.fromThis > 0 ? ' · из этой уже ' + q3(c.fromThis) : ''}
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    })}
+                    {lotCSt === 'ok' && !lotQ.trim() && !!who.length && <div style={{ padding: '10px 8px', color: COLORS.textMuted, fontSize: 12.5 }}>Нужен другой заказчик — начните писать его имя в поиске.</div>}
                   </>
                 )}
                 {/* ШАГ 3 — домино и подтверждение */}
                 {lotPlan && (
                   <div style={{ padding: '4px 6px' }}>
-                    <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8 }}>Перепривязать партию?</div>
+                    <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8, overflowWrap: 'anywhere' }}>Отправить заказчику «{lotPlan.cand?.name}»?</div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                       <span style={{ fontSize: 13 }}>Количество (до {q3(lotPlan.max)}):</span>
                       <input ref={cursorHere} type="number" step="any" min={0} value={lotQty} onChange={e => setLotQty(e.target.value)}
@@ -1066,7 +1081,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 <button onClick={() => setLot(null)} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14, fontFamily: 'inherit' }}>{lotPlan ? '✕ Нет' : 'Закрыть'}</button>
                 {lotPlan && <button onClick={doLot} disabled={busy || !(Number(lotQty) > 0) || Number(lotQty) > lotPlan.max}
                   style={{ padding: '9px 20px', borderRadius: 8, border: 'none', background: '#5b3fa8', color: '#fff', cursor: 'pointer', fontWeight: 800, fontSize: 14, fontFamily: 'inherit', opacity: busy || !(Number(lotQty) > 0) || Number(lotQty) > lotPlan.max ? 0.5 : 1 }}>
-                  {busy ? '…' : '✓ Да, перепривязать'}</button>}
+                  {busy ? '…' : '✓ Да, отправить'}</button>}
               </div>
             </div>
           </div>

@@ -56,7 +56,9 @@ export type MergeDocsInput = z.infer<typeof mergeDocsSchema>
 export const relinkLotSchema = z.object({
   productId: z.string().uuid('Не указан товар'),
   fromSaleId: z.string().uuid().nullable().optional(),
-  toSaleId: z.string().uuid('Выберите расходную'),
+  toSaleId: z.string().uuid().optional(),
+  // «Кого пишу — тому отправляю»: заказчик, которому уходит товар партии (расходную программа находит или создаёт сама).
+  toContragentId: z.string().uuid().optional(),
   qty: z.number().positive().optional(),
-})
+}).refine(v => !!v.toSaleId || !!v.toContragentId, { message: 'Выберите заказчика' })
 export type RelinkLotInput = z.infer<typeof relinkLotSchema>
