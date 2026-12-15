@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Номенклатура — портирован из Улкана 1:1 (дерево групп/категорий/подгрупп,
 // крошки, инлайн-правка, режим правки цен, модалка добавления). API → /api/products.
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type CSSProperties, type KeyboardEvent } from 'react'
@@ -52,7 +53,7 @@ export default function NomenclatureScreen() {
   const [toast, setToast] = useState('')
   useEffect(() => { listUnits().then((u: any) => { setUnits(u || []); const def = (u || []).find((x: any) => x.isDefault); if (def) setNewItem(p => ({ ...p, unit: def.name })) }) }, [])
   const reloadFolders = useCallback(async () => { const f = await listFolders(orgId); setFolders((f as any) || []) }, [orgId])
-  useEffect(() => { reloadFolders() }, [reloadFolders])
+  useLoad(reloadFolders, [reloadFolders])
   // УСТАНОВКА ЦЕН (правило владельца 25.11.2026): одна кнопка сверху — и цены правятся прямо в ячейках.
   // Вышел из ячейки (Enter, Tab, щелчок мимо) — цена сохранена. Карандаш и галочка в строке для цены не нужны.
   // Режим запоминается на устройстве: открыл номенклатуру — ячейки уже готовы к вводу.
@@ -153,7 +154,7 @@ export default function NomenclatureScreen() {
     } catch { showMsg('Ошибка загрузки') }
     finally { didInit.current = true; setLoading(false) }
   }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   const norm = (s: string) => (s || '').trim().toLowerCase().replace(/ё/g, 'е')
   const inGroup = (i: NomItem, g: string) => norm(i.group) === norm(g) || norm(i.cat) === norm(g)

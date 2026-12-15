@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // «Документ движений» — одна страница-воронка: сверху заказы клиентов, ниже заказы
 // поставщикам, ниже приходные и расходные. Документ спускается полосой ниже по мере
 // обработки. Экран ТОЛЬКО ПОКАЗЫВАЕТ: ни одного нового документа и движения склада он
@@ -33,7 +34,7 @@ export default function MovementsScreen({ orgId, onOpenCard }: { orgId: string; 
   const [docId, setDocId] = useState<string | null>(null)
 
   const load = () => movementBoard(orgId, day).then(setData)
-  useEffect(() => { load() }, [orgId, day]) // eslint-disable-line
+  useLoad(load, [orgId, day])
 
   const rows = (key: string): any[] => {
     const list: any[] = (data?.[key] || [])

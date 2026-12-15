@@ -2,6 +2,7 @@
 // Живое обновление. Есть NEXT_PUBLIC_PUSHER_KEY → real-time через WebSocket
 // (канал 'updates', событие 'signal') + лёгкая страховка. Нет ключа → поллинг.
 import { useEffect, useRef } from 'react'
+import { useScreenActive } from '@/lib/screenActive'
 
 const CHANNEL = 'updates'
 
@@ -64,9 +65,14 @@ function subscribeSignal(onSignal: () => void, intervalMs: number): () => void {
 export function useLiveData(load: () => void, deps: any[] = [], intervalMs = 12000) {
   const loadRef = useRef(load)
   loadRef.current = load
+  // Экран-вкладка админки скрыт — сигналы не грузят впустую, а копятся; открыли вкладку — одно обновление.
+  const active = useScreenActive()
+  const activeRef = useRef(active); activeRef.current = active
+  const stale = useRef(false)
   useEffect(() => {
     loadRef.current()
-    const unsub = subscribeSignal(() => loadRef.current(), intervalMs)
+    const unsub = subscribeSignal(() => { if (activeRef.current) loadRef.current(); else stale.current = true }, intervalMs)
     return unsub
   }, deps) // eslint-disable-line
+  useEffect(() => { if (active && stale.current) { stale.current = false; loadRef.current() } }, [active])
 }

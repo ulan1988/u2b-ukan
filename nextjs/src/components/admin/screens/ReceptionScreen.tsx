@@ -1,4 +1,5 @@
 'use client'
+import { useScreenActive } from '@/lib/screenActive'
 // Приёмка — форма создания заказа/закупа + списки (ожидание, стол приёмки, черновики,
 // автозакуп). Логика передачи карточки — через onAction (родитель) и order.service;
 // экран лишь фильтрует по screen/block/status и вызывает действия. Подкомпоненты и
@@ -43,12 +44,15 @@ export default function ReceptionScreen({ orders, orgId, onAction, onReload, onO
   // рядом с «Приёмка · дата». Раньше под шапкой шли ещё две полосы (счётчики и карточка с кнопками) — около
   // 4 см экрана до первой строки списка. На узком экране (телефон, планшет) в шапку не влезет — там по-старому.
   const [bar, setBar] = useState<HTMLElement | null>(null)
+  // Приёмка живёт вкладкой: пока открыт другой экран, места в шапке нет; вернулись — шапка новая, ищем место заново.
+  const onScreen = useScreenActive()
   useEffect(() => {
+    if (!onScreen) { setBar(null); return }
     const mq = window.matchMedia('(min-width: 1250px)')
     const upd = () => setBar(mq.matches ? document.getElementById('tb-slot') : null)
     upd(); mq.addEventListener('change', upd)
     return () => mq.removeEventListener('change', upd)
-  }, [])
+  }, [onScreen])
   const [kind, setKind] = useState<'sale' | 'purchase'>('sale')
   const [contactId, setContactId] = useState('')
   const [specId, setSpecId] = useState('')

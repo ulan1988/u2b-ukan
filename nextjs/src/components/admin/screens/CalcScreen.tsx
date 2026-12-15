@@ -1,4 +1,5 @@
 'use client'
+import { useScreenActive } from '@/lib/screenActive'
 // «Расчёт» — локальный лист сметы по фирмам/линейкам. Слева позиции (название+кол-во),
 // справа блоки-фирмы (Цена редактируется, Сумма=Цена×Кол-во авто), снизу итог по фирме.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
@@ -479,8 +480,11 @@ export default function CalcScreen({ orgId }: { orgId: string }) {
   // F9 — пробить чек с любого места экрана (как на кассе).
   const sellRef = useRef<() => void>(() => {})
   sellRef.current = doSell
+  // Экран-вкладка скрыт (открыт другой пункт меню) — F9 не его: иначе чек пробился бы с чужого экрана.
+  const onScreen = useScreenActive()
+  const onScreenRef = useRef(onScreen); onScreenRef.current = onScreen
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'F9') { e.preventDefault(); if (!e.repeat) sellRef.current() } }
+    const h = (e: KeyboardEvent) => { if (e.key === 'F9' && onScreenRef.current) { e.preventDefault(); if (!e.repeat) sellRef.current() } }
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h)
   }, [])
 
@@ -956,7 +960,7 @@ export default function CalcScreen({ orgId }: { orgId: string }) {
 
   // Полный экран: рисуем кассу поверх страницы (меню админки остаётся под нами).
   // zIndex 1200 — выше меню (120), но ниже подсказок и пикеров (2000+), иначе они пропадут.
-  return full
+  return full && onScreen
     ? createPortal(<div style={{ position: 'fixed', inset: 0, zIndex: 1200, background: COLORS.bg, overflow: 'auto' }}>{body}</div>, document.body)
     : body
 }

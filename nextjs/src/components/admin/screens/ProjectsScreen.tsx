@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Раздел «Проекты» — мастер-список заказа целиком, из которого выносим карточки
 // по частям (call-off). Проект считает: кол-во / вынесено / остаток. Каждая вынесенная
 // карточка едет своим маршрутом (склад / листогиб) и собирается в общий заказ.
@@ -46,7 +47,7 @@ export default function ProjectsScreen({ orgId, onOpen, onReload }: { orgId: str
   const [busy, setBusy] = useState(false)
 
   const loadList = useCallback(async () => { setLoading(true); setProjects(await listSpecProjects(orgId)); setLoading(false) }, [orgId])
-  useEffect(() => { loadList() }, [loadList])
+  useLoad(loadList, [loadList])
   useEffect(() => { fetchRefs(orgId).then((r: any) => { setProducts(r.products || []); setCags((r.contragents || []).filter((c: any) => !c.archived)); setAccounts((r.cashAccounts || []).filter((a: any) => a.orgId === orgId && !a.archived)) }) }, [orgId])
 
   async function openDetail(id: string) { const d: any = await specProjectDetail(id); if (d) { setDetail(d); setView('detail'); setCarveQty({}); setCarveComment('') } }
@@ -284,7 +285,7 @@ function ReconcileDrawer({ orgId, ids, accounts, onClose, onChanged, showMsg }: 
   const [advAmount, setAdvAmount] = useState(''); const [advAcc, setAdvAcc] = useState('')
   const [alloc, setAlloc] = useState<Record<string, string>>({})
   const load = useCallback(async () => { setLoading(true); const d = await reconcileProjects(orgId, ids); setData(d); setLoading(false); if (d?.client) setAlloc(Object.fromEntries((d.client.allocations || []).map((a: any) => [a.projectId, String(a.amount)]))) }, [orgId, ids])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   const client = data?.client
   const allocSum = Object.values(alloc).reduce((s, v) => s + (Number(v) || 0), 0)

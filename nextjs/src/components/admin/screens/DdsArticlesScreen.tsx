@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Управление статьями движения денежных средств (ДДС): дерево деятельность → группа → статья,
 // направление приход/расход/оба. Как в 1С. Используется в кассе и отчёте ДДС.
 import { useEffect, useState, useCallback } from 'react'
@@ -17,7 +18,7 @@ export default function DdsArticlesScreen({ orgId }: { orgId: string }) {
   const [f, setF] = useState<any>(blank)
   const toast = (t: string) => { setFlash(t); setTimeout(() => setFlash(''), 2200) }
   const load = useCallback(async () => { setRows(await listDdsArticles(orgId)) }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   async function save() {
     if (!f.name.trim()) { toast('Укажите название'); return }

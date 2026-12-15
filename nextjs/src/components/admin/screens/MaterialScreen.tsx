@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Раздел «Материал» (Ф1): Типы изделий (спецификация: стандартный см), Склад материала
 // (куски листы/обрезь по цветам), Привязка типа к цветным изделиям.
 import { useState, useEffect, useCallback } from 'react'
@@ -41,7 +42,7 @@ export default function MaterialScreen({ orgId }: { orgId: string }) {
   const loadTypes = useCallback(async () => setTypes(await listSpecTypes(orgId)), [orgId])
   const loadStock = useCallback(async () => setStock(await materialStock(orgId)), [orgId])
   const loadProducts = useCallback(async () => { const all = await listProducts(undefined, true); setProducts(all); setMaterials(all.filter((p: any) => p.category === 'material')) }, [])
-  useEffect(() => { loadTypes(); loadStock(); loadProducts() }, [loadTypes, loadStock, loadProducts])
+  useLoad(() => { loadTypes(); loadStock(); loadProducts() }, [loadTypes, loadStock, loadProducts])
 
   // ── Типы изделий ──
   const [tName, setTName] = useState(''); const [tWidth, setTWidth] = useState(''); const [tLen, setTLen] = useState(String(SHEET_LENGTH_CM)); const [tRate, setTRate] = useState('')

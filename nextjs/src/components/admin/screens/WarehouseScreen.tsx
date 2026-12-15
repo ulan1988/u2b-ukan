@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Склад — портирован из Улкана 1:1 (KPI, остатки с резервом + прогресс, движения
 // по вкладкам, ручной приход). API → /api/stock (overview/movements/income).
 import { useState, useEffect, useCallback, useMemo } from 'react'
@@ -179,7 +180,7 @@ export default function WarehouseScreen({ orgId, onOpenCard }: { orgId: string; 
       setStock(s as any); setMovements(m as any)
     } catch {} finally { setLoading(false) }
   }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   function showMsg(msg: string) { setToast(msg); setTimeout(() => setToast(''), 2300) }
   async function handleIncome(name: string, qty: number, unit: string) {

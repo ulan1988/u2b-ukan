@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Журнал действий — портирован из Улкана 1:1 (фильтры пользователь/даты + пресеты).
 import { useState, useEffect, useCallback } from 'react'
 import { COLORS } from '@/lib/colors'
@@ -23,7 +24,7 @@ export default function HistoryScreen({ orgId, onOpen }: { orgId: string; onOpen
     setRows(await listHistory(orgId, { user: user || undefined, from: from || undefined, to: to || from || undefined }) as any)
     setLoading(false)
   }, [orgId, user, from, to])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
   useEffect(() => { listUsers().then((u: any) => setUsers(u)) }, [])
 
   const names = Array.from(new Set([...users.map(u => u.name), ...rows.map(r => r.userName)].filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ru'))

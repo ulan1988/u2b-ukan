@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Справочник сотрудников филиала: имя, должность, дневной оклад. Отсюда касса берёт список ЗП.
 import { useEffect, useState, useCallback } from 'react'
 import { COLORS } from '@/lib/colors'
@@ -14,7 +15,7 @@ export default function EmployeesScreen({ orgId }: { orgId: string }) {
   const [flash, setFlash] = useState('')
   const toast = (t: string) => { setFlash(t); setTimeout(() => setFlash(''), 2200) }
   const load = useCallback(async () => { setRows(await listEmployees(orgId)) }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   async function save() {
     if (!form.name.trim()) { toast('Укажите имя'); return }

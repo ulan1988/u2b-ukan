@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // ОСТАТОК ПО ДНЯМ (ревизия): остаток склада на конец выбранного дня + что пришло и ушло
 // в этот день. Нужен, чтобы сверять склад на дату — как остатки в 1С на конец дня.
 // Данные: /api/stock?orgId&onDate=YYYY-MM-DD → warehouse.service.stockOnDate (по слоям).
@@ -31,7 +32,7 @@ export default function StockDayScreen({ orgId }: { orgId: string }) {
     setRows(r?.items || []); setWh(r?.warehouse || ''); setFact({})
     setLoading(false)
   }, [orgId, date])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   // Что реально изменили: только строки с вписанным и отличным от учёта количеством.
   const diffs = rows.map(r => ({ r, f: fact[r.id] })).filter(x => x.f != null && x.f !== '')

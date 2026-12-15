@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // У-Канбан — гипер-универсальный интерфейс. Внутри РЕЖИМЫ (переключаешь один/другой):
 // сейчас «Накладные» (канбан приходных+расходных по статусам). Позже — Финанс, Сделки и т.д.
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -112,7 +113,7 @@ function InvoicesMode({ orgId, links }: { orgId: string; links: boolean }) {
     const [p, s, r] = await Promise.all([listPurchases(orgId), listSales(orgId), listReturns(orgId)])
     setDocs([...(p as any[]), ...(s as any[]), ...(r as any[])])   // у каждого свой type (purchase/sale/return_in/return_out)
   }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   async function toggleReviewed(d: any, checked: boolean) {
     setDocs(prev => prev.map(x => x.id === d.id ? { ...x, reviewed: checked } : x))
@@ -538,7 +539,7 @@ function FinanceMode({ orgId, links = false }: { orgId: string; links?: boolean 
     setLoading(true); const r: any = await finLedger(range.f, range.t)
     setData(r?.data || { accounts: [], movements: [], opening: {}, closing: {} }); setLoading(false)
   }, [range.f, range.t])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   const accounts: any[] = data?.accounts || []
   useEffect(() => { if (!selInit && accounts.length) { setSel(new Set(accounts.map((a: any) => a.id))); setSelInit(true) } }, [accounts, selInit])

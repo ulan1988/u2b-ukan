@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 import { useEffect, useState } from 'react'
 import { COLORS } from '@/lib/colors'
 import { listUsers, createUser, editUser, deleteUser, deleteCabinet } from '@/lib/api/auth'
@@ -225,7 +226,7 @@ function ContragentsPanel({ orgId }: { orgId: string }) {
   const [f, setF] = useState({ name: '', kind: 'client', priceType: 'retail', phone: '', bin: '', openingBalance: '' })
 
   const load = () => listContragents(true).then((d: any[]) => setList((d || []).filter((c: any) => !c.orgId || c.orgId === orgId)))
-  useEffect(() => { load() }, [orgId]) // eslint-disable-line
+  useLoad(load, [orgId])
 
   async function create() {
     if (!f.name.trim()) { setMsg('Укажите название'); return }
@@ -321,7 +322,7 @@ function AutofillPanel({ orgId }: { orgId: string }) {
     const r = await setDefaultContragent(orgId, id)
     if (r.ok) setMsg('✅ Контрагент по умолчанию сохранён')
   }
-  useEffect(() => { load() }, [orgId])
+  useLoad(load, [orgId])
 
   async function setRule(category: string, patch: any) {
     setMsg('')

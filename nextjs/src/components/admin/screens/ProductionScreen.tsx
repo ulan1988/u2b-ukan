@@ -1,4 +1,5 @@
 'use client'
+import { useLoad } from '@/lib/screenActive'
 // Производство (филиал-производитель): материалы (сырьё) → изделия. Вкладки:
 // Заказы на производство · Материалы · Производство. Связь с головным — через накладные
 // (приход материала / расход готового), автоматизированные статусами карточек.
@@ -66,7 +67,7 @@ function MaterialsTab({ orgId }: { orgId: string }) {
   const [loading, setLoading] = useState(true)
   const [q, setQ] = useState('')
   const load = useCallback(() => { setLoading(true); stockOverview(orgId).then((s: any) => setStock(s || [])).finally(() => setLoading(false)) }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
   const rows = stock.filter(s => matchWords(q, s.name))
   return (
     <div>
@@ -108,7 +109,7 @@ function ProduceTab({ orgId, warehouseId, products, onMsg }: { orgId: string; wa
   const [ins, setIns] = useState<{ productId: string; qty: string; price: string }[]>([{ productId: '', qty: '', price: '' }])
   const [outs, setOuts] = useState<{ productId: string; qty: string; lengthCm: string; widthCm: string; rate: string; price: string; ral?: string }[]>([{ productId: '', qty: '', lengthCm: '', widthCm: '', rate: '', price: '', ral: '' }])
   const load = useCallback(() => { listProduction(orgId).then((d: any) => setDocs(d || [])) }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   // Отмена производства: сторно документа — изделия снимаются со склада, сырьё возвращается.
   async function cancelProd(d: any) {
@@ -293,7 +294,7 @@ function CostPerCmBar({ orgId, onMsg }: { orgId: string; onMsg: (m: string) => v
   const [m2, setM2] = useState('')
   const [busy, setBusy] = useState(false)
   const load = useCallback(() => { getCostPerCm(orgId).then((d: any) => setData(d || { costPerCm: 0, sheetPrice: 0, updatedAt: null })) }, [orgId])
-  useEffect(() => { load() }, [load])
+  useLoad(load, [load])
 
   const n = (v: string) => { const x = Number(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(x) ? x : 0 }
   // Что ввели последним, то и ведущее: лист ÷ 125 либо м² ÷ 50.
