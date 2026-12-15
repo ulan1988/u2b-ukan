@@ -123,7 +123,8 @@ export async function relinkLot(docId: string, input: RelinkLotInput, actor?: { 
     ? `${num(fill)} у ${to.number} были без партии — теперь ${from.number} останется без партии на ${num(fill)} (себестоимость — по последнему приходу).`
     : `${num(fill)} у ${to.number} были без партии — теперь закрыты этой.`)
   if (String(to.date) < String(p.date)) lines.push(`⚠ Расходная от ${dmy(to.date)} раньше прихода ${dmy(p.date)}.`)
-  lines.push(shift === 0
+  if (fill > 0) lines.push(`Себестоимость ${to.number} по этим ${num(fill)} теперь считается по цене партии — ${money(lotPrice)}.`)
+  if (named.length) lines.push(shift === 0
     ? 'Цены партий одинаковые — себестоимость продаж не меняется.'
     : `Себестоимость ${to.number}: ${shift > 0 ? '+' : '−'}${money(Math.abs(shift))} ₸` + (from ? `, ${from.number}: ${shift > 0 ? '−' : '+'}${money(Math.abs(shift))} ₸.` : '.'))
   lines.push('Долги, склад и деньги не меняются.')

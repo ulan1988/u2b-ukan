@@ -987,6 +987,9 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 <div style={{ fontSize: 12.5, color: COLORS.textMuted, marginTop: 4, lineHeight: 1.5 }}>
                   Заказчик — покупатель расходной, которая забрала товар этой приходной. Отдайте партию другой расходной: прежняя взамен получит её партии. Долги, склад и деньги не меняются.
                 </div>
+                {dirtyNow && <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: '#fff4d6', border: '1px solid #ecd58a', color: '#7a5600', fontSize: 12.5, fontWeight: 600, lineHeight: 1.45 }}>
+                  ⚠ В накладной есть несохранённые правки (товар, количество или цена). Окно показывает то, что записано в базе. Нажмите «Сохранить» в накладной и откройте «Заказчика» снова — тогда выйдут расходные по новому товару.
+                </div>}
                 {lotSrc && !lotPlan && <input ref={isWideScreen() ? cursorHere : undefined} style={{ ...inp, marginTop: 10 }} placeholder="🔎 покупатель, номер, дата (01.12)…" value={lotQ} onChange={e => setLotQ(e.target.value)} />}
               </div>
               <div style={{ overflowY: 'auto', padding: '10px 14px', flex: 1 }}>
@@ -1024,8 +1027,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                     <div style={{ fontSize: 13, padding: '2px 4px 8px' }}><b>{cleanNm(lotSrc.name)}</b> · {q3(lotSrc.have)} · сейчас: <b>{lotSrc.label}</b>. Кому отдать?</div>
                     {lotCSt === 'load' && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>⏳ Загружаю расходные с этим товаром…</div>}
                     {lotCSt === 'err' && <div style={{ padding: 18, color: '#b03020', fontSize: 13 }}>Не удалось загрузить расходные ({lotErr}). <button onClick={() => pickLotSrc({ productId: lotSrc.productId, name: lotSrc.name, free: lotSrc.have }, lotSrc.fromSaleId ? { saleId: lotSrc.fromSaleId, buyer: lotSrc.label.split(' · ')[0], number: lotSrc.label.split(' · ')[1] || '', qty: lotSrc.have } : null)} style={rowBtn}>↻ Повторить</button></div>}
-                    {lotCSt === 'ok' && !lotCands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>Других проведённых расходных с этим товаром нет — отдать партию некому.</div>}
-                    {lotCSt === 'ok' && !!lotCands.length && !cands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13 }}>По запросу «{lotQ}» расходных нет.</div>}
+                    {lotCSt === 'ok' && !lotCands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13, lineHeight: 1.5 }}>Других проведённых расходных с товаром «{cleanNm(lotSrc.name)}» нет — отдать партию некому. Если в приходной стоит не тот товар — сначала замените его (✎ у названия) и сохраните накладную.</div>}
+                    {lotCSt === 'ok' && !!lotCands.length && !cands.length && <div style={{ padding: 18, color: COLORS.textMuted, fontSize: 13, lineHeight: 1.5 }}>По запросу «{lotQ}» расходных с товаром «{cleanNm(lotSrc.name)}» нет. В списке только те, кому продан именно этот товар: партию можно отдать лишь расходной, где он есть. Если в приходной стоит не тот товар — сначала замените его (✎ у названия) и сохраните накладную.</div>}
                     {lotCSt === 'ok' && cands.map((c: any) => (
                       <div key={c.saleId} onClick={() => planLot(c)} style={{ padding: '9px 8px', borderBottom: '1px solid #f6f4f1', cursor: 'pointer' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
