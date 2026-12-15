@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState, useCallback } from 'react'
 import OrderCard from '@/components/admin/OrderCard'
-import InvoiceForm from '@/components/admin/InvoiceForm'
+import { useAdmin } from '@/components/admin/AdminChrome'
 
 import { COLORS } from '@/lib/colors'
 import { fmtMoney, fmtDMY, ymdKey } from '@/lib/adminFmt'
@@ -15,13 +15,19 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
 }) {
   const [docs, setDocs] = useState<any[]>([])
   const [msg, setMsg] = useState('')
-  const [openDocId, setOpenDocId] = useState<string | null>(null)
+  // Накладные открываются окнами панели открытых окон (AdminChrome.openDoc, как в 1С): ушли в другой экран —
+  // окно свернулось вниз со всем вписанным, а не пропало.
+  const { openDoc } = useAdmin()
+  const setOpenDocId = (id: string) => openDoc({ id, onSaved: () => loadDocs() })
   // Выделенная строка: с неё делаем копию («+» = та же шапка) или «на основании» (+ строки).
   const [picked, setPicked] = useState<string | null>(null)
-  const [copyFrom, setCopyFrom] = useState<{ id: string; lines: boolean } | null>(null)
+  const docKind = kind === 'in' ? 'purchase' : 'sale'
+  const setCopyFrom = (c: { id: string; lines: boolean }) => openDoc({ createKind: docKind, orgId, fromId: c.id, withLines: c.lines,
+    label: c.lines ? 'На основании…' : 'Копия…', onSaved: () => { loadDocs(); setMsg(c.lines ? '✅ Накладная создана на основании' : '✅ Копия создана') } })
   // «Продать этот приход»: новая расходная с теми же товарами, покупателя выбираем сами.
-  const [sellFrom, setSellFrom] = useState<string | null>(null)
-  const [creating, setCreating] = useState(false)
+  const setSellFrom = (from: string) => openDoc({ createKind: 'sale', orgId, fromId: from, linesOnly: true, label: 'Продажа прихода…',
+    onSaved: () => { loadDocs(); setMsg('✅ Расходная создана на основании прихода') } })
+  const setCreating = (_: boolean) => openDoc({ createKind: docKind, orgId, onSaved: () => { loadDocs(); setMsg('✅ Накладная создана') } })
   // Фильтры проведённых накладных: по дате (с/по), поставщику и заказчику/покупателю.
   const [dFrom, setDFrom] = useState('')
   const [dTo, setDTo] = useState('')
@@ -166,12 +172,6 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
           </div>
         )}
 
-      {openDocId && <InvoiceForm id={openDocId} onClose={() => setOpenDocId(null)} onSaved={loadDocs} />}
-      {creating && <InvoiceForm createKind={kind === 'in' ? 'purchase' : 'sale'} orgId={orgId} onClose={() => setCreating(false)} onSaved={() => { loadDocs(); setMsg('✅ Накладная создана') }} />}
-      {sellFrom && <InvoiceForm createKind="sale" orgId={orgId} fromId={sellFrom} linesOnly
-        onClose={() => setSellFrom(null)} onSaved={() => { setSellFrom(null); loadDocs(); setMsg('✅ Расходная создана на основании прихода') }} />}
-      {copyFrom && <InvoiceForm createKind={kind === 'in' ? 'purchase' : 'sale'} orgId={orgId} fromId={copyFrom.id} withLines={copyFrom.lines}
-        onClose={() => setCopyFrom(null)} onSaved={() => { setCopyFrom(null); loadDocs(); setMsg(copyFrom.lines ? '✅ Накладная создана на основании' : '✅ Копия создана') }} />}
     </div>
   )
 }

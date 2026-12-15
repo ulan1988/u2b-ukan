@@ -51,7 +51,11 @@ const OPS_OUT = [{ v: 'shipment', l: 'Продажа покупателю' }, { 
 // блоки, строки, скидка и оплата — один в один как у проведённой, плюс каталог и поиск.
 // fromId — создать копией выделенной накладной: подставляем её шапку (контрагент, склад,
 // операция), а с withLines — ещё и строки («создать на основании»).
-export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, withLines, linesOnly, opening, onClose, onSaved, drawer = false }: { id?: string; createKind?: 'purchase' | 'sale'; orgId?: string; fromId?: string; withLines?: boolean; linesOnly?: boolean; opening?: boolean; onClose: () => void; onSaved?: () => void; drawer?: boolean }) {
+export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, withLines, linesOnly, opening, onClose, onSaved, drawer = false, hidden = false, docked = false, onMinimize, onDirty, onTitle }: {
+  // ПАНЕЛЬ ОТКРЫТЫХ ОКОН, как в 1С (слово владельца 15.12.2026): окно живёт в оболочке админки, сворачивается вниз
+  // вкладкой (hidden), щелчок мимо окна сворачивает его, а не закрывает; onDirty — есть несохранённые правки (● на вкладке).
+  hidden?: boolean; docked?: boolean; onMinimize?: () => void; onDirty?: (dirty: boolean) => void; onTitle?: (title: string) => void
+} & { id?: string; createKind?: 'purchase' | 'sale'; orgId?: string; fromId?: string; withLines?: boolean; linesOnly?: boolean; opening?: boolean; onClose: () => void; onSaved?: () => void; drawer?: boolean }) {
   const creating = !id && !!createKind
   const newType = createKind === 'sale' ? 'sale' : 'purchase'
   const [data, setData] = useState<any>(null)
@@ -117,6 +121,18 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     setF({ number: '', date: today, inNumber: '', inDate: '', operation: newType === 'sale' ? 'shipment' : 'receipt', contragentId: '', supplierId: '', comment: '', discountPct: 0, discountSum: 0, paidSum: 0, reviewed: false })
     setLines([]); setBlocks([])
   }, [id, creating]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Несохранённые правки: снимок шапки и строк на момент загрузки (и после каждого сохранения — reload).
+  const snap = useRef<string | null>(null)
+  useEffect(() => { if (data) snap.current = JSON.stringify({ f, lines }) }, [data]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dirtyNow = snap.current !== null && JSON.stringify({ f, lines }) !== snap.current
+  useEffect(() => { onDirty?.(dirtyNow) }, [dirtyNow]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const n = data?.doc?.number; if (n) onTitle?.(n) }, [data?.doc?.number]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Закрыть по кнопке: есть несохранённое — переспросить (раньше работа молча терялась).
+  function askClose() {
+    if (dirtyNow && !confirm('В накладной есть несохранённые правки. Закрыть без сохранения?')) return
+    onClose()
+  }
 
   // Копия выделенной накладной: шапка (и строки, если «на основании»).
   useEffect(() => {
@@ -517,12 +533,13 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   })()
   const OPS = isSale ? OPS_OUT : OPS_IN
   return (
-    <div onClick={onClose} style={drawer
+    <div onClick={onMinimize || askClose} style={{ ...(drawer
       ? { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', zIndex: 1000, display: 'flex', justifyContent: 'flex-end' }
-      : { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '32px 16px', overflowY: 'auto' }}>
+      : { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '32px 16px', overflowY: 'auto' }),
+      ...(docked ? { bottom: 44 } : {}), ...(hidden ? { display: 'none' } : {}) } as React.CSSProperties}>
       <div onClick={e => e.stopPropagation()} className="anim-pop" style={drawer
         ? { width: 580, maxWidth: '100%', height: '100vh', background: '#fff', boxShadow: '-12px 0 48px rgba(0,0,0,.25)', overflowY: 'auto' }
-        : { width: 980, maxWidth: '100%', maxHeight: 'calc(100vh - 64px)', overflowY: 'auto', background: '#fff', borderRadius: 16, boxShadow: '0 12px 48px rgba(0,0,0,.2)' }}>
+        : { width: 980, maxWidth: '100%', maxHeight: docked ? 'calc(100vh - 108px)' : 'calc(100vh - 64px)', overflowY: 'auto', background: '#fff', borderRadius: 16, boxShadow: '0 12px 48px rgba(0,0,0,.2)' }}>
         {!data ? (
           <div style={{ padding: 48, textAlign: 'center', color: loadErr ? '#b03020' : COLORS.textMuted }}>
             {loadErr || 'Загрузка…'}
@@ -550,7 +567,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                   основание {o.rootCardId || o.sourceOrderId}
                 </span>
               )}
-              <button onClick={onClose} style={{ marginLeft: 'auto', background: 'none', border: 'none', fontSize: 22, cursor: 'pointer', color: COLORS.textMuted }}>✕</button>
+              {onMinimize && <button onClick={onMinimize} title="Свернуть вниз — накладная останется открытой вкладкой, всё вписанное сохранится" style={{ marginLeft: 'auto', padding: '5px 12px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 600, fontFamily: 'inherit', color: '#5f5952' }}>▁ Свернуть</button>}
+              <button onClick={askClose} title="Закрыть" style={{ marginLeft: onMinimize ? 0 : 'auto', background: 'none', border: 'none', fontSize: 22, cursor: 'pointer', color: COLORS.textMuted }}>✕</button>
             </div>
 
             <div style={{ padding: 20, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
@@ -821,7 +839,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 <button onClick={openMerge} title="Поставщик привёз одной накладной: слить сюда другие приходные этого поставщика"
                   style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #cfc3ea', background: '#fff', color: '#5b3fa8', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>🔗 Объединить</button>
               )}
-              <button onClick={onClose} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14, fontFamily: 'inherit' }}>Закрыть</button>
+              <button onClick={askClose} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14, fontFamily: 'inherit' }}>Закрыть</button>
               {creating && <button onClick={createDoc} disabled={busy} style={{ padding: '9px 22px', borderRadius: 8, border: 'none', background: COLORS.primary, color: '#fff', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 800, fontSize: 14, fontFamily: 'inherit', opacity: busy ? 0.6 : 1 }}>{busy ? '…' : (newType === 'sale' ? 'Создать расход' : 'Создать приход')}</button>}
               {!creating && <button onClick={() => save()} disabled={busy || o.status === 'cancelled'} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit', opacity: busy || o.status === 'cancelled' ? 0.6 : 1 }}>{busy ? '…' : 'Сохранить'}</button>}
               {!creating && (data?.children || []).length > 0 && o.status !== 'cancelled' && (

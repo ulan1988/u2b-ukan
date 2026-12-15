@@ -1,5 +1,5 @@
 'use client'
-import { createContext, useContext, useEffect, useState, useCallback } from 'react'
+import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import Sidebar, { type NavItem } from '@/components/admin/Sidebar'
 import Topbar from '@/components/admin/Topbar'
@@ -13,6 +13,17 @@ import { fetchRefs } from '@/lib/api/refs'
 import { getOrgId, setOrgId as persistOrg } from '@/lib/org'
 import { useLiveData } from '@/lib/live'
 import { matchWords } from '@/lib/search'
+import InvoiceForm from '@/components/admin/InvoiceForm'
+import InvoicesScreen from '@/components/admin/screens/InvoicesScreen'
+import FinanceMoneyScreen from '@/components/admin/screens/FinanceMoneyScreen'
+
+// ПАНЕЛЬ ОТКРЫТЫХ ОКОН, как в 1С (слово владельца 15.12.2026: «переключусь — и вся моя работа исчезнет; хочу, чтобы
+// открывалось снизу, как в 1С — приходные, расходные и финанс»). Документы открываются в оболочке и живут, пока их не
+// закроют: ушли в другой пункт меню — окно свернулось вкладкой вниз со всем вписанным. Экраны KEEP тоже не пересоздаются:
+// открытый лист «Финанс» или список накладных остаются как были (фильтры, окно строки, вписанное).
+const KEEP = ['invoice_in', 'invoice_out', 'money']
+export type DocSpec = { id?: string; createKind?: 'purchase' | 'sale'; orgId?: string; fromId?: string; withLines?: boolean; linesOnly?: boolean; label?: string; onSaved?: () => void }
+type DocWin = DocSpec & { key: string; label: string; dirty?: boolean }
 
 export const NAV: NavItem[] = [
   { key: 'dashboard', label: 'Дашборд', icon: '📊' },
@@ -47,6 +58,7 @@ export const NAV: NavItem[] = [
 interface Ctx {
   user: any; orders: any[]; visible: any[]; loading: boolean; orgId: string; orgName: string
   act: (id: string, action: string) => Promise<void>; reload: () => Promise<void>; openCard: (o: any) => void
+  openDoc: (spec: DocSpec) => void   // открыть накладную окном панели открытых окон
   // Орг-переключатель отдан экранам без общей шапки (Номенклатура и т.п.) — функция не теряется.
   orgs: { id: string; name: string; kind?: string; color?: string }[]; switchOrg: (id: string) => void; canSwitchOrg: boolean; orgColor: string
 }
@@ -120,6 +132,26 @@ export default function AdminChrome({ user, children }: { user: { id: string; na
   }
   const openCard = (o: any) => setSelectedId(o.id)
 
+  // ── Панель открытых окон ─────────────────────────────────────────────────
+  const [docs, setDocs] = useState<DocWin[]>([])
+  const [activeDoc, setActiveDoc] = useState<string | null>(null)   // развёрнутое окно; null — все свёрнуты
+  const [kept, setKept] = useState<string[]>(() => KEEP.includes(screen) ? [screen] : [])                     // открытые экраны KEEP (живут скрытыми)
+  useEffect(() => { if (KEEP.includes(screen)) setKept(k => k.includes(screen) ? k : [...k, screen]) }, [screen])
+  useEffect(() => { setActiveDoc(null) }, [pathname])   // ушли в другой пункт меню — окна сворачиваются вниз
+  const docsRef = useRef<DocWin[]>([]); docsRef.current = docs
+  const openDoc = useCallback((spec: DocSpec) => {
+    // Эта накладная уже открыта — просто разворачиваем её окно (второе окно того же документа не нужно).
+    const same = spec.id ? docsRef.current.find(d => d.id === spec.id) : null
+    if (same) { setActiveDoc(same.key); return }
+    const key = 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+    const label = spec.label || (spec.id ? 'Накладная…' : spec.createKind === 'sale' ? 'Новая расходная' : 'Новая приходная')
+    setDocs(prev => [...prev, { ...spec, key, label }]); setActiveDoc(key)
+  }, [])
+  const patchDoc = (key: string, p: Partial<DocWin>) => setDocs(prev => prev.map(d => d.key === key ? { ...d, ...p } : d))
+  function closeDoc(key: string) { setDocs(prev => prev.filter(d => d.key !== key)); setActiveDoc(a => a === key ? null : a) }
+  function askCloseDoc(d: DocWin) { if (d.dirty && !confirm(`«${d.label}»: есть несохранённые правки. Закрыть без сохранения?`)) return; closeDoc(d.key) }
+  function closeScreen(k: string) { setKept(prev => prev.filter(x => x !== k)) }
+
   // Счётчики сайдбара = как показывают экраны: toacc-карточки идут в «К учёту»,
   // а не «Входящие» (иначе счётчик Входящих врёт, а вкладки пустые).
   const counts: Record<string, number> = {}
@@ -160,7 +192,11 @@ export default function AdminChrome({ user, children }: { user: { id: string; na
   }, [isSellerOrg, isHqOrg, selKind, screen, orgId])
 
   const orgName = orgs.find(o => o.id === orgId)?.name || ''
-  const ctx: Ctx = { user, orders, visible, loading, orgId, orgName, act, reload: load, openCard, orgs, switchOrg, canSwitchOrg, orgColor }
+  const ctx: Ctx = { user, orders, visible, loading, orgId, orgName, act, reload: load, openCard, openDoc, orgs, switchOrg, canSwitchOrg, orgColor }
+  const keptView = (k: string) => k === 'money' ? <FinanceMoneyScreen orgId={orgId} />
+    : <InvoicesScreen kind={k === 'invoice_in' ? 'in' : 'out'} orders={orders} orgId={orgId} onReload={load} onOpen={openCard} />
+  const navOf = (k: string) => NAV.find(n => n.key === k)
+  const showDock = docs.length > 0 || kept.length > 1 || (kept.length === 1 && kept[0] !== screen)
 
   return (
     <div className="adm-shell" style={{ display: 'flex', background: COLORS.bg, fontFamily: "'Golos Text', system-ui, sans-serif", overflow: 'hidden' }}>
@@ -188,10 +224,44 @@ export default function AdminChrome({ user, children }: { user: { id: string; na
         {!BARE.includes(screen) && <Topbar title={title} orders={orders} search={search} onSearch={setSearch} onBurger={() => setSideOpen(v => !v)} orgs={orgs} orgId={orgId} onOrg={switchOrg} orgColor={orgColor} onOrgColor={changeOrgColor} branchSlug={isHqOrg ? undefined : branchSlug} canSwitchOrg={canSwitchOrg} hideOrderInfo={isSellerOrg} quiet={screen === 'reception'} extra={<ChatWidget placement="inline" myId={user.id} orgId={orgId} />} />}
         <div className={'adm-main' + (screen === 'logistdesk' ? ' adm-flush' : '')} style={{ flex: 1, overflowY: 'auto' }}>
           {loading ? <div style={{ padding: 40, color: COLORS.textMuted }}>Загрузка…</div>
-            : <AdminContext.Provider value={ctx}>{children}</AdminContext.Provider>}
+            : <AdminContext.Provider value={ctx}>
+                {!KEEP.includes(screen) && children}
+                {kept.map(k => <div key={k} style={{ display: k === screen ? 'block' : 'none' }}>{keptView(k)}</div>)}
+              </AdminContext.Provider>}
         </div>
+        {showDock && (
+          <div className="adm-dock" style={{ height: 44, flexShrink: 0, background: '#2b2926', display: 'flex', alignItems: 'stretch', gap: 2, padding: '0 8px', overflowX: 'auto', position: 'relative', zIndex: 1001 }}>
+            <span style={{ color: '#8f8a83', fontSize: 11, fontWeight: 700, letterSpacing: '.04em', display: 'flex', alignItems: 'center', padding: '0 8px', flexShrink: 0 }}>ОТКРЫТО</span>
+            {kept.map(k => {
+              const on = k === screen && !activeDoc
+              return (
+                <span key={k} onClick={() => { setActiveDoc(null); if (k !== screen) router.push(orgQ(k)) }} title={`Экран «${navOf(k)?.label}» — вернуться к нему`}
+                  style={{ ...dockTab, ...(on ? dockOn : {}) }}>
+                  {navOf(k)?.icon} {navOf(k)?.label}
+                  {k !== screen && <span onClick={e => { e.stopPropagation(); closeScreen(k) }} title="Закрыть экран" style={dockX}>✕</span>}
+                </span>
+              )
+            })}
+            {docs.map(d => {
+              const on = activeDoc === d.key
+              return (
+                <span key={d.key} onClick={() => setActiveDoc(on ? null : d.key)} title={on ? 'Свернуть' : 'Открыть'} style={{ ...dockTab, ...(on ? dockOn : {}) }}>
+                  📄 {d.label}{d.dirty && <span title="Есть несохранённые правки" style={{ color: '#f0a020' }}>●</span>}
+                  <span onClick={e => { e.stopPropagation(); askCloseDoc(d) }} title="Закрыть" style={dockX}>✕</span>
+                </span>
+              )
+            })}
+          </div>
+        )}
       </div>
 
+      {/* Окна документов панели: свёрнутые живут скрытыми — вписанное не теряется. */}
+      {!loading && <AdminContext.Provider value={ctx}>{docs.map(d => (
+        <InvoiceForm key={d.key} id={d.id} createKind={d.createKind} orgId={d.orgId} fromId={d.fromId} withLines={d.withLines} linesOnly={d.linesOnly}
+          docked hidden={activeDoc !== d.key} onMinimize={() => setActiveDoc(null)}
+          onDirty={dirty => patchDoc(d.key, { dirty })} onTitle={t => patchDoc(d.key, { label: t })}
+          onClose={() => closeDoc(d.key)} onSaved={() => { try { d.onSaved?.() } catch {} }} />
+      ))}</AdminContext.Provider>}
       {selectedId && <CardModal id={selectedId} myId={user.id} onClose={() => setSelectedId(null)} onAction={act} onReload={load} />}
       {BARE.includes(screen) && screen !== 'calc' && <ChatWidget placement="top" myId={user.id} orgId={orgId} />}   {/* на экранах без общей шапки — плавающая сверху */}
       <AppBadge count={newCount} baseTitle="U2B ERP" />
@@ -199,3 +269,7 @@ export default function AdminChrome({ user, children }: { user: { id: string; na
     </div>
   )
 }
+
+const dockTab: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', color: '#d9d5cf', fontSize: 13, whiteSpace: 'nowrap', cursor: 'pointer', borderTop: '3px solid transparent', flexShrink: 0, userSelect: 'none' }
+const dockOn: React.CSSProperties = { background: '#fff', color: '#211f1c', borderTopColor: '#d24c1f', fontWeight: 700 }
+const dockX: React.CSSProperties = { opacity: .55, fontSize: 12, padding: '2px 3px' }
