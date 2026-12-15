@@ -66,6 +66,11 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
   const [priceCm, setPriceCm] = useState<string>('')   // одна цена за см на все изделия (см. калькулятор)
   const [blocks, setBlocks] = useState<string[]>([])    // блоки внутри накладной (= накладные поставщика)
   const [dragId, setDragId] = useState<string | null>(null)   // перетаскиваемая строка
+  // ПО ГРУППАМ НОМЕНКЛАТУРЫ (слово владельца 15.12.2026: «кнопка Сгруппировать по группам — позиции встанут по своим
+  // группам, и группу сразу можно двигать, позиции поедут вместе»). Группа строки — ветка дерева товара
+  // (группа › категория › подгруппа); режим помнится на устройстве, порядок пишется кнопкой «Сохранить».
+  const [byGroups, setByGroups] = useState(false)
+  const [dragGrp, setDragGrp] = useState<string | null>(null)  // перетаскиваемая группа (ключ блок|группа)
   const [busy, setBusy] = useState(false)
   const [flash, setFlash] = useState('')
   const [showHist, setShowHist] = useState(false)   // журнал правок свёрнут по умолчанию
@@ -226,6 +231,44 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     : l)) }
 
   // ── Блоки внутри накладной (раскладка по накладным поставщика) ──────────────────
+  const prodById: Record<string, any> = Object.fromEntries((products || []).map((p: any) => [p.id, p]))
+  const grpOf = (l: any) => { const p = prodById[l.productId]; const parts = p ? [p.group, p.cat, p.subgroup].map((x: any) => String(x || '').trim()).filter(Boolean) : []
+    return Array.from(new Set(parts)).join(' › ') || 'Без группы' }
+  // Строки подряд по группам: внутри блока группы идут в порядке первого появления, строки в группе — как стояли.
+  const groupOrder = (ls: any[]) => {
+    const first: Record<string, number> = {}
+    ls.forEach((l, i) => { const k = (l.block || '') + '|' + grpOf(l); if (first[k] == null) first[k] = i })
+    return ls.map((l, i) => ({ l, i })).sort((a, b) => {
+      const ka = (a.l.block || '') + '|' + grpOf(a.l), kb = (b.l.block || '') + '|' + grpOf(b.l)
+      return ka === kb ? a.i - b.i : first[ka] - first[kb]
+    }).map(({ l }, i) => ({ ...l, sortOrder: i }))
+  }
+  function toggleGroups() {
+    const on = !byGroups; setByGroups(on)
+    try { localStorage.setItem('u2b_inv_groups', on ? '1' : '0') } catch { /* хранилище недоступно */ }
+    if (on) setLines(ls => groupOrder(ls))
+  }
+  useEffect(() => { try { if (localStorage.getItem('u2b_inv_groups') === '1') setByGroups(true) } catch { /* — */ } }, [])
+  // В режиме групп порядок строк сразу приводим к группам (после загрузки товаров — иначе группы ещё неизвестны).
+  const grpReady = useRef(false)
+  useEffect(() => {
+    if (!byGroups || !products.length || !lines.length || grpReady.current) return
+    grpReady.current = true
+    const clean = !creating && snap.current === JSON.stringify({ f, lines })   // только что открыли, правок нет
+    const nl = groupOrder(lines); setLines(nl)
+    if (clean) snap.current = JSON.stringify({ f, lines: nl })                 // перестановка при открытии — не «несохранённое»
+  }, [byGroups, products.length, lines.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Перетащили группу на другую: вся группа встаёт перед ней (в том же блоке).
+  function moveGroup(fromKey: string, toKey: string) {
+    if (!fromKey || fromKey === toKey) return
+    setLines(ls => {
+      const key = (l: any) => (l.block || '') + '|' + grpOf(l)
+      const moving = ls.filter(l => key(l) === fromKey), rest = ls.filter(l => key(l) !== fromKey)
+      const at = rest.findIndex(l => key(l) === toKey); if (at < 0) return ls
+      return groupOrder([...rest.slice(0, at), ...moving, ...rest.slice(at)])
+    })
+    setDragGrp(null)
+  }
   const addBlock = () => { const n = `Накладная ${blocks.length + 1}`; setBlocks(b => [...b, n]) }
   const renameBlock = (old: string, nn: string) => { setBlocks(b => b.map(x => x === old ? nn : x)); setLines(ls => ls.map(l => (l.block || '') === old ? { ...l, block: nn } : l)) }
   const deleteBlock = (bn: string) => { setBlocks(b => b.filter(x => x !== bn)); setLines(ls => ls.map(l => (l.block || '') === bn ? { ...l, block: '' } : l)) }
@@ -239,7 +282,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
       if (beforeId) { at = arr.findIndex(l => l.id === beforeId); if (at < 0) at = arr.length }
       else { let last = -1; arr.forEach((l, i) => { if ((l.block || '') === targetBlock) last = i }); at = last + 1 }
       arr.splice(at, 0, dr)
-      return arr.map((l, i) => ({ ...l, sortOrder: i }))
+      return byGroups ? groupOrder(arr) : arr.map((l, i) => ({ ...l, sortOrder: i }))
     })
     setDragId(null)
   }
@@ -443,7 +486,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     if (!buyerId) { setFlash('⚠ Выберите ' + (newType === 'sale' ? 'покупателя' : 'поставщика')); return }
     if (newType === 'sale' && debtHq && !recId) { setFlash('⚠ Укажите заказчика — кому головной отгрузит товар'); return }
     if (!whId) { setFlash('⚠ Нет склада'); return }
-    const good = lines.filter(l => (Number(l.qty) || 0) > 0)
+    const good = (byGroups ? groupOrder(lines) : lines).filter(l => (Number(l.qty) || 0) > 0)
     if (!good.length) { setFlash('⚠ Добавьте хотя бы одну позицию'); return }
     setBusy(true)
     const body: any = {
@@ -493,7 +536,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     const patch: any = {
       number: f.number, date: f.date || undefined, inNumber: f.inNumber, inDate: f.inDate || null, operation: f.operation, comment: f.comment, paidSum: Number(f.paidSum) || 0,
       contragentId: f.contragentId || undefined, supplierId: f.supplierId ?? null,
-      lines: lines.map((l, i) => ({
+      lines: (byGroups ? groupOrder(lines) : lines).map((l, i) => ({
         id: l.id, qty: Number(l.qty) || 0, price: Number(l.price) || 0, amount: amtOf(l), unit: l.unit, comment: l.comment,
         block: l.block || '', sortOrder: l.sortOrder != null ? l.sortOrder : i,
         // товар шлём ТОЛЬКО если строку переставили на другую номенклатуру
@@ -719,7 +762,10 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 )}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                   <button onClick={addBlock} style={{ padding: '6px 12px', borderRadius: 8, border: '1.5px dashed #b79bd6', background: '#faf5ff', color: '#7a3aaa', cursor: 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>＋ Блок (накладная поставщика)</button>
-                  {blocks.length > 0 && <span style={{ fontSize: 12, color: COLORS.textMuted }}>Перетаскивай строки за ⠿ между блоками</span>}
+                  <button onClick={toggleGroups} title={byGroups ? 'Показать строки списком' : 'Поставить позиции по группам номенклатуры — группу можно тянуть мышкой, позиции поедут вместе'}
+                    style={{ padding: '6px 12px', borderRadius: 8, border: '1.5px solid ' + (byGroups ? '#2e8a5e' : '#cfe3d6'), background: byGroups ? '#2e8a5e' : '#f1faf4', color: byGroups ? '#fff' : '#1f7a4d', cursor: 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>🗂 По группам</button>
+                  {byGroups && <span style={{ fontSize: 12, color: COLORS.textMuted }}>Тяни группу за ⠿ в заголовке · порядок сохранится кнопкой «Сохранить»</span>}
+                  {!byGroups && blocks.length > 0 && <span style={{ fontSize: 12, color: COLORS.textMuted }}>Перетаскивай строки за ⠿ между блоками</span>}
                   {priceDiffs.length > 0 && <button onClick={pushPrices} disabled={busy} title={isSale ? 'Записать цены этих строк в колонку «' + ptLabel + '» прайса своей организации — по типу цены покупателя накладной' : 'Записать цены этих строк закупом в номенклатуру — в следующий раз подставятся они'}
                     style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 8, border: '1.5px solid #cfe3d6', background: '#f1faf4', color: '#1f7a4d', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>💰 {isSale ? 'Обновить цену «' + ptLabel + '» в номенклатуре' : 'Обновить цены поставщика'} · {new Set(priceDiffs.map((l: any) => String(l.productId))).size}</button>}
                 </div>
@@ -743,7 +789,26 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                         <thead><tr style={{ color: COLORS.textMuted, fontSize: 11 }}>{['', '№', 'Номенклатура', 'Кол-во', 'Ед.', 'СМ', '₸/шт', 'Сумма', 'Коммент', ''].map((h, i) => <th key={i} style={{ textAlign: i >= 3 && i <= 7 ? 'right' : 'left', padding: '4px 8px', whiteSpace: 'nowrap' }}>{h}</th>)}</tr></thead>
                         <tbody>
                           {gl.length === 0 && <tr><td colSpan={10} style={{ padding: '14px 8px', textAlign: 'center', color: '#b8b1a6', fontSize: 12 }}>— перетащи строку сюда —</td></tr>}
-                          {gl.map(l => { const izd = isIzdelie(l.name); return (
+                          {(byGroups ? (() => {
+                            // Заголовок перед каждой группой: название ветки, число позиций и сумма; его можно тянуть.
+                            const out: any[] = []; let cur = ''
+                            const glo = groupOrder(gl)
+                            for (const l of glo) {
+                              const g = grpOf(l)
+                              if (g !== cur) { cur = g; const its = glo.filter(x => grpOf(x) === g); out.push({ head: true, key: bn + '|' + g, g, n: its.length, sum: its.reduce((s2, x) => s2 + amtOf(x), 0) }) }
+                              out.push({ l })
+                            }
+                            return out
+                          })() : gl.map(l => ({ l }))).map((it: any) => it.head ? (
+                            <tr key={'g:' + it.key} draggable onDragStart={() => setDragGrp(it.key)} onDragEnd={() => setDragGrp(null)}
+                              onDragOver={e => e.preventDefault()} onDrop={e => { e.stopPropagation(); if (dragGrp) moveGroup(dragGrp, it.key) }}
+                              style={{ background: dragGrp === it.key ? '#e3f3ea' : '#f1faf4', borderTop: '1.5px solid #cfe3d6', opacity: dragGrp === it.key ? 0.5 : 1 }}>
+                              <td style={{ padding: '6px 4px', color: '#5aa57e', cursor: 'grab', textAlign: 'center' }} title="Перетащить группу целиком">⠿</td>
+                              <td colSpan={6} style={{ padding: '6px 8px', fontWeight: 800, color: '#1f7a4d', cursor: 'grab' }}>🗂 {it.g} <span style={{ fontWeight: 600, color: COLORS.textMuted, fontSize: 12 }}>· {it.n} поз.</span></td>
+                              <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 800, color: '#1f7a4d', whiteSpace: 'nowrap' }}>{m2(it.sum)}</td>
+                              <td colSpan={2} />
+                            </tr>
+                          ) : (l => { const izd = isIzdelie(l.name); return (
                             <tr key={l.id} draggable onDragStart={() => setDragId(l.id)} onDragEnd={() => setDragId(null)} onDragOver={e => e.preventDefault()} onDrop={e => { e.stopPropagation(); if (dragId && dragId !== l.id) moveLine(dragId, l.block || '', l.id) }}
                               style={{ borderTop: '1px solid #efece8', opacity: dragId === l.id ? 0.4 : 1, background: dragId === l.id ? '#f5eefc' : undefined }}>
                               <td style={{ padding: '6px 4px', color: '#c9c2b8', cursor: 'grab', textAlign: 'center' }} title="Перетащить">⠿</td>
@@ -783,7 +848,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                               <td style={{ padding: '6px 4px', minWidth: 120 }}><input style={{ ...inp, padding: '4px 6px' }} value={l.comment || ''} onChange={e => updLine(l.id, { comment: e.target.value })} /></td>
                               <td style={{ padding: '6px 4px', width: 34, textAlign: 'center' }}><button type="button" onClick={() => creating ? dropLine(l.id) : delLine(l)} title="Убрать ошибочную позицию (товар вернётся на склад)" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#b03020', fontSize: 15, lineHeight: 1 }}>🗑</button></td>
                             </tr>
-                          ) })}
+                          ) })(it.l))}
                         </tbody>
                       </table>
                     </div>
