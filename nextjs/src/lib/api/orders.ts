@@ -246,8 +246,9 @@ export async function freeReturn(body: { uid?: string; orgId?: string; contactId
   return { ok: r.ok && r.data?.ok !== false, error: (r.data?.error || r.error) as string | undefined, number: r.data?.number as string | undefined,
     returned: Number(r.data?.returned) || 0, refund: Number(r.data?.refund) || 0, toDebt: Number(r.data?.toDebt) || 0, repeated: !!r.data?.repeated }
 }
-export async function freeReturnsDay(date: string, uid?: string, orgId?: string) {
-  return getObj(`/api/branch/free-return?date=${date}${uid ? `&uid=${uid}` : ''}${orgId ? `&orgId=${orgId}` : ''}`, { rows: [], total: 0 } as any)
+// all — вместе с возвратами ПО ЧЕКУ этого дня (журнал «Чеки» кассы); без него — только возвраты без чека.
+export async function freeReturnsDay(date: string, uid?: string, orgId?: string, all?: boolean) {
+  return getObj(`/api/branch/free-return?date=${date}${uid ? `&uid=${uid}` : ''}${orgId ? `&orgId=${orgId}` : ''}${all ? '&all=1' : ''}`, { rows: [], total: 0 } as any)
 }
 // Последняя цена продажи товара у этой орг (подсказка цены возврата): { [productId]: { price, w } }.
 export async function freeReturnPrices(uid?: string, orgId?: string) {

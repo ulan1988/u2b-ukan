@@ -366,7 +366,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
   // Товары набираются из каталога (какой чек их продал — не важно), цена возврата = себестоимость магазина
   // (правится в строке), деньги — по счетам; товар встаёт на склад возвратной накладной рабочей датой кассы.
   const loadFr = useCallback(() => {
-    freeReturnsDay(checksDay, user.id)
+    freeReturnsDay(checksDay, user.id, undefined, true)   // вместе с возвратами по чеку — они стоят в журнале днём возврата
       .then((d: any) => setFrDay({ rows: d?.rows || [], total: Number(d?.total) || 0 }))
       .catch(() => setFrDay({ rows: [], total: 0 }))
   }, [checksDay, user.id])
@@ -872,7 +872,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
     const r = await returnSale({ uid: user.id, cardId: retFor.id, items, accountId: retAcc, date: wd() })
     setBusy(false)
     if (!r.ok) { showMsg('⚠ ' + (r.error || 'Не удалось')); return }
-    setRetFor(null); await load(); loadStock()
+    setRetFor(null); await load(); loadStock(); loadFr()   // возврат по чеку сразу встаёт строкой в журнале дня
     showMsg(`↩ Возврат ${r.number || ''} · ${money(r.returned || 0)} ₸${r.refund ? ` · со счёта ${money(r.refund)}` : ''}`)
   }
 
@@ -1464,14 +1464,17 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
               {dayFeed.map((it: any) => {
                 if (it.kind === 'fr') {
                   const d = it.d
+                  // Возврат по чеку: строка открывает исходный чек (он в журнале своего дня продажи).
+                  const src = d.byCheck ? checks.find((o: any) => o.id === d.checkId) : null
                   return (
-                    <div key={d.id} data-fr-row={d.number} style={{ background: '#fdf6f3', borderRadius: 12, padding: 12, boxShadow: '0 0 0 1px #f0d5c8', display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                    <div key={d.id} data-fr-row={d.number} onClick={src ? () => setViewChk(src) : undefined} style={{ background: '#fdf6f3', borderRadius: 12, padding: 12, boxShadow: '0 0 0 1px #f0d5c8', display: 'flex', alignItems: 'flex-start', gap: 10, cursor: src ? 'pointer' : 'default' }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
                           <span style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 700, color: PRIMARY }}>№ {d.number}</span>
                           <span style={{ fontSize: 11.5, color: '#a09889' }}>{fmtTime(d.ts)}</span>
-                          <span style={{ fontSize: 11, fontWeight: 800, color: PRIMARY, background: '#fbe6dc', borderRadius: 6, padding: '2px 7px' }}>↩ возврат без чека</span>
+                          <span style={{ fontSize: 11, fontWeight: 800, color: PRIMARY, background: '#fbe6dc', borderRadius: 6, padding: '2px 7px' }}>{d.byCheck ? '↩ возврат по чеку' : '↩ возврат без чека'}</span>
                         </div>
+                        {d.byCheck && <div style={{ fontSize: 12.5, fontWeight: 700, color: DARK, marginTop: 3, overflowWrap: 'anywhere' }}>чек № {d.checkNumber || d.checkId}{d.checkDate ? ' от ' + String(d.checkDate).split('-').reverse().join('.') : ''}</div>}
                         <div style={{ fontSize: 12.5, color: '#6b645b', marginTop: 3 }}>
                           {d.buyer || 'Розничный покупатель'} · {Number(d.refund) > 0 ? `выдано ${money(Number(d.refund))} ₸ (${d.accounts || 'счёт'})` : 'без выдачи денег'}{Number(d.total) - Number(d.refund) > 0.5 ? ` · в счёт долга ${money(Number(d.total) - Number(d.refund))} ₸` : ''}
                         </div>
@@ -1481,7 +1484,7 @@ export default function SellerPortal({ user, orgName }: { user: { id: string; na
                       </div>
                       <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <b style={{ fontSize: 15, color: PRIMARY, whiteSpace: 'nowrap' }}>− {money(Number(d.total) || 0)} ₸</b>
-                        <div><button onClick={() => frCancel(d)} disabled={busy} title="Отменить возврат" style={{ border: 'none', background: 'none', color: '#b9b2a6', cursor: 'pointer', fontSize: 15, padding: '6px 0 0' }}>🗑</button></div>
+                        {!d.byCheck && <div><button onClick={e => { e.stopPropagation(); frCancel(d) }} disabled={busy} title="Отменить возврат" style={{ border: 'none', background: 'none', color: '#b9b2a6', cursor: 'pointer', fontSize: 15, padding: '6px 0 0' }}>🗑</button></div>}
                       </div>
                     </div>
                   )

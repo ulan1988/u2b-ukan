@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
   const org = await orgOf(s, sp.get('uid'), sp.get('orgId'))
   if (sp.get('prices') === '1') return NextResponse.json(await lastSalePrices(org))   // подсказка цены возврата
   const date = sp.get('date') || today()
-  return NextResponse.json(await listFreeReturns(org, date))
+  return NextResponse.json(await listFreeReturns(org, date, sp.get('all') === '1'))   // all=1 — вместе с возвратами по чеку
 }
 
 export async function POST(req: NextRequest) {

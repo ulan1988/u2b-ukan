@@ -1161,11 +1161,19 @@ export async function lastSalePrices(orgId: string) {
 }
 
 // Универсальные возвраты за день — для журнала «Чеки» кассы.
-export async function listFreeReturns(orgId: string, date: string) {
+// withCheck: ещё и ВОЗВРАТЫ ПО ЧЕКУ этого дня (слово владельца 16.12.2026: «сделал возврат, но чека нигде не видно»).
+// Возврат по чеку привязан к чеку своего дня продажи, а деньги и товар двигаются ДНЁМ ВОЗВРАТА — в журнале
+// этого дня он обязан стоять своей строкой, с номером исходного чека (checkNumber, checkDate, checkId).
+export async function listFreeReturns(orgId: string, date: string, withCheck = false) {
   const { sqlClient } = await import('../lib/db')
   const rows = await sqlClient`
     select d.id::text id, d.number, d.total::float total, coalesce(d.comment, '') comment,
       to_char(d.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ts, coalesce(c.name, '') buyer,
+      (d.source_order_id is not null) "byCheck", d.source_order_id "checkId",
+      (select s.number from documents s where s.source_order_id = d.source_order_id and s.org_id = d.org_id and s.type = 'sale'
+        and s.status <> 'cancelled' order by s.created_at desc limit 1) "checkNumber",
+      (select to_char(s.date, 'YYYY-MM-DD') from documents s where s.source_order_id = d.source_order_id and s.org_id = d.org_id
+        and s.type = 'sale' and s.status <> 'cancelled' order by s.created_at desc limit 1) "checkDate",
       (select coalesce(sum(p.amount), 0)::float from payments p where p.document_id = d.id and p.direction = 'out') refund,
       (select string_agg(distinct a.name, ', ') from payments p join cash_accounts a on a.id = p.cash_account_id
         where p.document_id = d.id and p.direction = 'out') accounts,
@@ -1174,7 +1182,8 @@ export async function listFreeReturns(orgId: string, date: string) {
         from document_lines dl join products pr on pr.id = dl.product_id where dl.document_id = d.id) lines
     from documents d left join contragents c on c.id = d.contragent_id
     where d.org_id = ${orgId} and d.type = 'return_in' and d.status <> 'cancelled' and d.date = ${date}
-      and d.source_order_id is null and d.comment like ${FREE_RET + '%'}
+      and ((d.source_order_id is null and d.comment like ${FREE_RET + '%'})
+        or (${withCheck} and d.source_order_id is not null and d.comment like 'Возврат по чеку%'))
     order by d.created_at desc` as unknown as Array<any>
   return { rows: rows.map(r => ({ ...r, lines: r.lines || [] })), total: rows.reduce((s, r) => s + (Number(r.total) || 0), 0) }
 }
