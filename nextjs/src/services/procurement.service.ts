@@ -353,7 +353,7 @@ export async function fitSalesToPurchase(purchaseCardId: string, actor?: Session
         else {                                                                    // пришла часть — режем строку
           cuts.push({ id: p.id, qty: String(r3(q - rest)) })
           const { id: _i, cardId: _c, createdAt: _a, updatedAt: _u, ...copy } = p
-          adds.push({ ...copy, id: newId + '-P' + (++seq), cardId: newId, qty: String(rest), status: 'В работе', originPosId: p.id })
+          adds.push({ ...copy, id: newId + '-P' + (++seq), cardId: newId, qty: String(rest), status: 'В работе', originPosId: p.id, supplierId: null, respUserId: null, leg: 2 })
           rest = 0
         }
       }

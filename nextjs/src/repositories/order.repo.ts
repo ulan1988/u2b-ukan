@@ -156,7 +156,9 @@ export function insertShortCard(
 ) {
   return db.batch([
     db.insert(orders).values(order),
-    ...(moveIds.length ? [db.update(orderPositions).set({ cardId: order.id as string, status: 'В работе', updatedAt: new Date() })
+    // Остаток ждёт НОВОГО закупа: поставщик и логист прежнего закупа с него снимаются — иначе доска логиста ставит
+    // его в «Готов к отправке» как купленный (двойник ПР-0201-151226-2, 16.12.2026). Новый закуп проставит их заново.
+    ...(moveIds.length ? [db.update(orderPositions).set({ cardId: order.id as string, status: 'В работе', supplierId: null, respUserId: null, leg: 2, updatedAt: new Date() })
       .where(and(eq(orderPositions.cardId, fromCardId), inArray(orderPositions.id, moveIds)))] : []),
     ...cuts.map(c => db.update(orderPositions).set({ qty: c.qty, updatedAt: new Date() }).where(eq(orderPositions.id, c.id))),
     ...(adds.length ? [db.insert(orderPositions).values(adds)] : []),
