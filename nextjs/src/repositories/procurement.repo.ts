@@ -118,6 +118,12 @@ export async function positionsWaitingProcure(saleIds: string[]): Promise<Set<st
   return new Set(rows.map((r: any) => `${r.sid}::${r.prod}`))
 }
 
+// Закупы (не отменённые), которыми закрыта эта заявка, — для шага назад заявки под закупом.
+export const activeLinksOfSale = (saleCardId: string) =>
+  db.select({ purchaseCardId: procurementLinks.purchaseCardId, product: procurementLinks.product }).from(procurementLinks)
+    .innerJoin(orders, eq(procurementLinks.purchaseCardId, orders.id))
+    .where(and(eq(procurementLinks.saleCardId, saleCardId), eq(orders.isCancelled, false)))
+
 export const ordersByIds = (ids: string[]) =>
   ids.length ? db.select({ id: orders.id, fromName: orders.fromName, comment: orders.comment }).from(orders).where(inArray(orders.id, ids)) : Promise.resolve([] as any[])
 

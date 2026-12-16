@@ -291,9 +291,131 @@ export async function releaseSalesOfCancelledPurchase(purchaseCardId: string, ac
 }
 
 
+// ЗАКУП ПРИШЁЛ НЕ ВЕСЬ — ЗАЯВКА ПОЛУЧАЕТ СТОЛЬКО, СКОЛЬКО ПРИШЛО (слово владельца 16.12.2026: «изменил поставщика
+// и количество — 200 штук не попало, осталось 400»). Связь автозакупа помнит количество заявки на момент «В закуп»;
+// закуп потом правят (в Приёмке вписали 200 вместо 400, логист привёз меньше), а заявка уходила логисту на всё.
+// Теперь перед выпуском заявок сверяем: по каждому товару пришедшее делим между заявками в порядке их связей;
+// кому не хватило — у того в заявке остаётся пришедшее, а остаток уезжает в карточку-продолжение «…-2» в Приёмку
+// БЕЗ связи с закупом, то есть снова встаёт в потребность автозакупа. Товара, которого в закупе нет совсем
+// (имя не совпало), не трогаем — как раньше. Заодно поставщик строки заявки выравнивается по строке закупа.
+export async function fitSalesToPurchase(purchaseCardId: string, actor?: Session | null) {
+  const links = ((await repo.linksByPurchases([purchaseCardId])) as any[])
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+  if (!links.length) return { cut: 0 }
+  const EPS = 0.0005
+  const r3 = (n: number) => Math.round(n * 1000) / 1000
+  const nm = (p: any) => normNom(p.name1c || p.oral || '')
+  const pPos = (await orderRepo.positionsByCard(purchaseCardId)) as any[]
+  const left = new Map<string, number>(), supOf = new Map<string, string>()
+  for (const p of pPos) {
+    const k = nm(p); if (!k) continue
+    left.set(k, (left.get(k) || 0) + (Number(p.qty) || 0))
+    if (p.supplierId) supOf.set(k, String(p.supplierId))
+  }
+  // Сколько кому досталось.
+  const short = new Map<string, { link: any; key: string; give: number; rest: number }[]>()
+  const touched = new Map<string, Set<string>>()   // заявка → товары этого закупа (для поставщика)
+  for (const l of links) {
+    const k = normNom(l.product || ''); if (!left.has(k)) continue
+    touched.set(String(l.saleCardId), (touched.get(String(l.saleCardId)) || new Set()).add(k))
+    const want = Number(l.qty) || 0, have = left.get(k) || 0
+    const give = r3(Math.min(want, have)); left.set(k, r3(have - give))
+    if (want - give > EPS) short.set(String(l.saleCardId), [...(short.get(String(l.saleCardId)) || []), { link: l, key: k, give, rest: r3(want - give) }])
+  }
+  const who = actor?.name || 'Система'
+  let cut = 0
+  for (const [saleId, keys] of Array.from(touched.entries())) {
+    const [sale]: any[] = await orderRepo.getOrder(saleId)
+    if (!sale || sale.isCancelled || sale.kind !== 'sale' || sale.linkedDocId) continue
+    const positions = (await orderRepo.positionsByCard(saleId)) as any[]
+    // Поставщик строки заявки = поставщик строки закупа (сменили в закупе — у заявки оставался прежний).
+    for (const p of positions) {
+      const sup = supOf.get(nm(p))
+      if (!keys.has(nm(p)) || !sup || p.status === 'Доставлено' || Number(p.leg) === 1 || String(p.supplierId || '') === sup) continue
+      const { legForSupplier } = await import('../lib/legDetect')
+      await orderRepo.updatePosition(p.id, { supplierId: sup, leg: await legForSupplier(sup) } as any)
+    }
+    const sh = short.get(saleId); if (!sh) continue
+    const moveIds: string[] = [], cuts: { id: string; qty: string }[] = [], adds: any[] = []
+    const linkUpd: { id: string; qty: string }[] = [], linkDel: string[] = [], said: string[] = []
+    // Номер продолжения — от корня, как у «отложено».
+    const root = String(sale.rootCardId || '')
+    const base = root && saleId.startsWith(root + '-') && /^\d+$/.test(saleId.slice(root.length + 1)) ? root : saleId
+    let newId = base + '-2'
+    for (let n = 3; n < 100; n++) { const [ex] = await orderRepo.getOrder(newId); if (!ex) break; newId = base + '-' + n }
+    let seq = 0
+    for (const s of sh) {
+      let rest = s.rest
+      for (const p of positions.filter(x => nm(x) === s.key && x.status !== 'Доставлено' && !moveIds.includes(x.id))) {
+        if (rest <= EPS) break
+        const q = Number(p.qty) || 0
+        if (q - rest <= EPS) { moveIds.push(p.id); rest = r3(rest - q) }           // позиция не пришла вся — переезжает
+        else {                                                                    // пришла часть — режем строку
+          cuts.push({ id: p.id, qty: String(r3(q - rest)) })
+          const { id: _i, cardId: _c, createdAt: _a, updatedAt: _u, ...copy } = p
+          adds.push({ ...copy, id: newId + '-P' + (++seq), cardId: newId, qty: String(rest), status: 'В работе', originPosId: p.id })
+          rest = 0
+        }
+      }
+      if (s.give > EPS) linkUpd.push({ id: String(s.link.id), qty: String(s.give) }); else linkDel.push(String(s.link.id))
+      said.push(`${s.link.product}: пришло ${s.give} из ${r3(s.give + s.rest)}`)
+    }
+    if (!moveIds.length && !adds.length) {       // в заявке уже меньше, чем в связи — правим только связь
+      for (const l of linkUpd) await orderRepo.updateLinkQty(l.id, l.qty)
+      await orderRepo.deleteLinksByIds(linkDel); continue
+    }
+    const stays = positions.length - moveIds.length
+    if (stays < 1) {
+      // Не пришло ничего из заявки: продолжение не нужно — сама заявка возвращается в потребность автозакупа.
+      await orderRepo.deleteLinksByIds(sh.map(s => String(s.link.id)))
+      const active = new Set((await repo.activeLinksForSales([saleId])).map((r: any) => r.saleCardId))
+      if (!active.has(saleId)) await orderRepo.updateOrder(saleId, { screen: 'reception', block: '', status: 'В ожидании' })
+      await orderRepo.insertHistory({ cardId: saleId, action: 'linked', userName: who,
+        detail: `↩ Закуп ${purchaseCardId} пришёл без этого товара (${said.join('; ')}) — заявка снова в заказе на закуп` })
+      cut++; continue
+    }
+    const { id: _i, createdAt: _c, updatedAt: _u, ...restOrder } = sale
+    const newOrder: any = {
+      ...restOrder, id: newId, linkedDocId: null, delivered: null, posted1c: false, invoice: false, fact: false, toacc: false,
+      isChanged: false, changeText: '', changePhone: '', clientKey: '', trackingLink: encodeURIComponent(newId),
+      paidCash: '0', paidKaspi: '0', paidQr: '0', changeSum: '0', discountSum: '0', discountPct: '0',
+      rootCardId: sale.rootCardId || sale.id, screen: 'reception', block: '', status: 'В ожидании',
+    }
+    await orderRepo.insertShortCard(newOrder, saleId, moveIds, cuts, adds, linkUpd, linkDel,
+      { cardId: newId, action: 'defer', userName: who, detail: `✂ Остаток заявки ${saleId}: закуп ${purchaseCardId} пришёл не весь (${said.join('; ')}) — ждёт нового закупа` },
+      { cardId: saleId, action: 'defer', userName: who, detail: `✂ Закуп ${purchaseCardId} пришёл не весь (${said.join('; ')}) — в заявке оставлено пришедшее, остаток ушёл в ${newId} (снова в автозакупе)` })
+    cut++
+  }
+  return { cut }
+}
+
+// ЗАКУП ВЕРНУЛИ НАЗАД (шаг назад на доске логиста) — его заявки снова ЖДУТ ПРИХОДА в Приёмке: товара на складе
+// опять нет, везти нечего. Проведённые заявки не трогаем (шаг назад закупа при них отказывает раньше).
+export async function holdSalesOfUnpostedPurchase(purchaseCardId: string, actor?: Session | null) {
+  const links = await repo.linksByPurchases([purchaseCardId])
+  const ids = Array.from(new Set(links.map((l: any) => String(l.saleCardId))))
+  let held = 0
+  for (const saleId of ids) {
+    const [sale]: any[] = await orderRepo.getOrder(saleId)
+    if (!sale || sale.isCancelled || sale.kind !== 'sale' || sale.linkedDocId || sale.screen !== 'outgoing') continue
+    // Заявку кормят и другие закупы, которые уже пришли, — она остаётся у логиста, ждущие строки доска спрячет сама.
+    const waiting = await repo.positionsWaitingProcure([saleId])
+    const pos = (await orderRepo.positionsByCard(saleId)) as any[]
+    if (pos.some(p => p.status === 'Доставлено')) continue
+    if (pos.some(p => !waiting.has(`${saleId}::${String(p.name1c || p.oral || '').trim().toLowerCase()}`))) continue
+    await orderRepo.updateOrder(saleId, { screen: 'reception', block: '', status: 'Ждёт закупа' })
+    await orderRepo.insertHistory({ cardId: saleId, action: 'linked', userName: actor?.name || 'Система',
+      detail: `↩ Закуп ${purchaseCardId} возвращён назад — заявка снова ждёт прихода` })
+    held++
+  }
+  return { held }
+}
+
 // ПРИХОД ПРИШЁЛ — ОТПУСКАЕМ ЗАЯВКИ (правило владельца 20.11.2026). Закуп проведён, товар
 // на складе: связанные с ним продажи уходят к логисту в «Исходящие» и становятся рабочими.
 export async function releaseSalesOfPostedPurchase(purchaseCardId: string, actor?: Session | null) {
+  // Сначала подгоняем заявки под то, что реально пришло (недопоставка дробит заявку) — связи после этого другие.
+  try { await fitSalesToPurchase(purchaseCardId, actor) } catch (e) { console.error('fitSalesToPurchase', purchaseCardId, e) }
   const links = await repo.linksByPurchases([purchaseCardId])
   const ids = Array.from(new Set(links.map((l: any) => String(l.saleCardId))))
   let opened = 0

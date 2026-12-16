@@ -1345,6 +1345,15 @@ export async function stepBack(cardId: string, actor?: Session | null): Promise<
         const chDocs = await docRepo.postedBySourceOrder(ch.id)
         if (ch.linkedDocId || chDocs.length) return { ok: false as const, error: `Сначала верните назад продажу ${ch.id} — она уже проведена` }
       }
+      // То же для заявок автозакупа под этим закупом: проданное сначала возвращают (иначе приход уйдёт из-под продажи).
+      const procRepo = await import('../repositories/procurement.repo')
+      const saleIds = Array.from(new Set(((await procRepo.linksByPurchases([cardId])) as any[]).map(l => String(l.saleCardId))))
+      for (const sid of saleIds) {
+        const [s]: any[] = await repo.getOrder(sid)
+        if (!s || s.isCancelled) continue
+        const sDocs = await docRepo.postedBySourceOrder(sid)
+        if (s.linkedDocId || sDocs.length) return { ok: false as const, error: `Сначала верните назад продажу ${sid} — она уже проведена` }
+      }
     }
     // Все накладные шага: свои (по карточке) и рождённые из них (зеркала филиалов, отгрузка получателю).
     const { sqlClient } = await import('../lib/db')
@@ -1378,13 +1387,38 @@ export async function stepBack(cardId: string, actor?: Session | null): Promise<
     // общая строка сделки «поставщик → заказчик» остаётся за закупом, но «отдал» по этой продаже снимаем
     try { await reportRepo.releaseDraftOutByPos(positions.map((p: any) => String(p.id))) } catch { /* отчёта могло не быть */ }
     await repo.insertHistory({ cardId, action: 'stepBack', detail: `↩ Возврат назад: ${o.kind === 'purchase' ? 'приход' : 'продажа'} сторнирован${numbers.length ? ' (' + numbers.join(', ') + ')' : ''} — карточка снова у логиста`, userName: actor?.name || 'Система' })
+    // Закуп вернули — его заявки снова ждут прихода в Приёмке (товара на складе опять нет).
+    if (o.kind === 'purchase') { try { const { holdSalesOfUnpostedPurchase } = await import('./procurement.service'); await holdSalesOfUnpostedPurchase(cardId, actor) } catch (e) { console.error('holdSales', cardId, e) } }
     return { ok: true as const, step: o.kind === 'purchase' ? 'toSupplier' : 'toReady', numbers }
   }
 
   // Не проведена и не доставлена: продажа прямого заказа возвращается шагом своего закупа.
   if (o.kind === 'sale' && o.parentCardId) return stepBack(String(o.parentCardId), actor)
+  // ЗАЯВКА ПОД ЗАКУПОМ АВТОЗАКУПА (слово владельца 16.12.2026: «назад не хочет вернуться»). Она стоит в «Готов к отправке»,
+  // потому что пришёл её закуп, — значит шаг назад возвращает ЗАКУП: его приход сторнируется, закуп снова в колонке
+  // поставщика, а заявка (и другие непроданные заявки этого закупа) снова ждёт прихода. Раньше здесь был отказ
+  // «её закуп оформлял админ», и кнопка просто не работала. Сначала проверяем все закупы, потом возвращаем — не наполовину.
+  if (o.kind === 'sale') {
+    const procRepo = await import('../repositories/procurement.repo')
+    const purIds = Array.from(new Set(((await procRepo.activeLinksOfSale(cardId)) as any[]).map(l => String(l.purchaseCardId))))
+    const come: string[] = []
+    for (const pid of purIds) {
+      const [p]: any[] = await repo.getOrder(pid)
+      if (p && !p.isCancelled && (p.linkedDocId || p.posted1c)) come.push(pid)
+    }
+    if (come.length) {
+      const numbers: string[] = []
+      for (const pid of come) {
+        const r = await stepBack(pid, actor)
+        if (!r.ok) return { ok: false as const, error: `Закуп ${pid}: ${(r as any).error}` }
+        numbers.push('закуп ' + pid, ...((r as any).numbers || []))
+      }
+      await repo.insertHistory({ cardId, action: 'stepBack', detail: `↩ Возврат назад: закуп ${come.join(', ')} возвращён к поставщику — заявка снова ждёт прихода`, userName: actor?.name || 'Система' })
+      return { ok: true as const, step: 'toSupplier', numbers }
+    }
+  }
   return { ok: false as const, error: o.kind === 'sale'
-    ? 'Возвращать нечего: продажа ещё не проведена, а её закуп оформлял админ — вернуть её в Приёмку может он'
+    ? 'Возвращать нечего: продажа ещё не проведена, и закупа под неё нет'
     : 'Возвращать нечего: закуп ещё не проведён' }
 }
 

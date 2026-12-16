@@ -144,6 +144,32 @@ export function insertDeferCard(
   ] as any)
 }
 
+// ЗАКУП ПРИШЁЛ НЕ ВЕСЬ (правило 16.12.2026): заявка дробится одним пакетом. В исходной остаётся пришедшее количество
+// (cuts), непришедшее уезжает в карточку-продолжение: целые позиции переездом (moveIds), часть позиции — новой строкой
+// (adds). Связи автозакупа: у частично покрытой — количество = пришедшее (linkUpd), у непокрытой — снимаются (linkDel),
+// чтобы остаток снова встал в потребность автозакупа.
+export function insertShortCard(
+  order: typeof orders.$inferInsert, fromCardId: string, moveIds: string[],
+  cuts: { id: string; qty: string }[], adds: (typeof orderPositions.$inferInsert)[],
+  linkUpd: { id: string; qty: string }[], linkDel: string[],
+  histNew: typeof orderHistory.$inferInsert, histOld: typeof orderHistory.$inferInsert,
+) {
+  return db.batch([
+    db.insert(orders).values(order),
+    ...(moveIds.length ? [db.update(orderPositions).set({ cardId: order.id as string, status: 'В работе', updatedAt: new Date() })
+      .where(and(eq(orderPositions.cardId, fromCardId), inArray(orderPositions.id, moveIds)))] : []),
+    ...cuts.map(c => db.update(orderPositions).set({ qty: c.qty, updatedAt: new Date() }).where(eq(orderPositions.id, c.id))),
+    ...(adds.length ? [db.insert(orderPositions).values(adds)] : []),
+    ...linkUpd.map(l => db.update(procurementLinks).set({ qty: l.qty }).where(eq(procurementLinks.id, l.id))),
+    ...(linkDel.length ? [db.delete(procurementLinks).where(inArray(procurementLinks.id, linkDel))] : []),
+    db.insert(orderHistory).values(histNew),
+    db.insert(orderHistory).values(histOld),
+  ] as any)
+}
+export const updateLinkQty = (id: string, qty: string) => db.update(procurementLinks).set({ qty }).where(eq(procurementLinks.id, id))
+export const deleteLinksByIds = (ids: string[]) =>
+  ids.length ? db.delete(procurementLinks).where(inArray(procurementLinks.id, ids)) : Promise.resolve()
+
 export const listByScreen = (orgId: string, screen: string) =>
   db.select().from(orders).where(and(eq(orders.orgId, orgId), eq(orders.screen, screen)))
     .orderBy(desc(orders.createdAt))
