@@ -22,6 +22,7 @@ import { listNotifications, markRead } from '@/lib/api/notifications'
 import { logout } from '@/lib/api/auth'
 import { useLiveData } from '@/lib/live'
 import CopyIcon from '@/components/CopyIcon'
+import GoneNote, { GoneChip } from '@/components/GoneNote'
 import { copyText } from '@/lib/copyText'
 
 const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
@@ -262,6 +263,7 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: (o.positions || []).length > 0 ? 10 : 0 }}>
                           {o.deadline && <span style={{ fontSize: 13, color: '#5f5952' }}>до {fmtDate(o.deadline)}</span>}
+                          <GoneChip o={o} />
                           <span style={{ marginLeft: 'auto', fontSize: 14, fontWeight: 700, color: barColor(pct) }}>{pct}%</span>
                         </div>
                         {(o.positions || []).length > 0 && <div style={{ height: 4, background: '#f1efec', borderRadius: 4, overflow: 'hidden' }}><div style={{ height: '100%', width: `${pct}%`, background: barColor(pct), transition: 'width .3s', borderRadius: 4 }} /></div>}
@@ -269,6 +271,7 @@ export default function ClientApp({ user, viewAs, embedded }: { user: { id: stri
                         {open && (
                           <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid #f1efec' }} onClick={e => e.stopPropagation()}>
                             {o.comment && <div style={{ fontSize: 14, color: '#5f5952', marginBottom: 10 }}>Комментарий: {o.comment}</div>}
+                            <GoneNote o={o} />
                             {projects.length > 0 && canEditCard && (
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                                 <span style={{ fontSize: 12, fontWeight: 700, color: '#7a3aaa', whiteSpace: 'nowrap' }}>📁 Проект:</span>

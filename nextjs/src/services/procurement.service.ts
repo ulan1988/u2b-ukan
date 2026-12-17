@@ -456,9 +456,10 @@ export async function dropDemand(orgId: string, names: string[], actor?: Session
     if (total - poss.length < 1) { kept.push(cardId); continue }   // последнюю позицию не трогаем
     for (const p of poss) await orderRepo.deletePosition(p.id)
     removed += poss.length
-    await orderRepo.insertHistory({
-      cardId, action: 'deletePos',
-      detail: `🗑 Убрано из автозакупа и из заявки: ${poss.map(p => `${p.name1c || p.oral} ${Number(p.qty)} ${p.unit || 'шт'}`).join(', ')}`,
+    // по записи на позицию и единым форматом — кабинет заказчика читает их как «минус позиция · удалена»
+    const { goneDetail } = await import('../lib/posGone')
+    for (const p of poss) await orderRepo.insertHistory({
+      cardId, action: 'deletePos', detail: goneDetail(p.name1c || p.oral, p.qty, p.unit, 'убрано из автозакупа и из заявки'),
       userName: actor?.name || 'Система',
     })
   }

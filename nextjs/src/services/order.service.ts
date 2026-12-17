@@ -650,8 +650,75 @@ export async function listForBranch(target: { id?: string; name: string; orgId: 
 }
 
 // Заявки клиента (кабинет): созданные им (fromId).
-export async function listForClient(orgId: string, userId: string, contragentId?: string | null) {
-  return withPositions(await repo.ordersForClient(orgId, userId, contragentId))
+export async function listForClient(orgId: string, userId: string, contragentId?: string | null, viewerName?: string) {
+  const rows: any[] = await repo.ordersForClient(orgId, userId, contragentId)
+  // ОДИН ЗАКАЗ — ОДНА КАРТОЧКА (слово владельца 17.12.2026: «2 карточки-близнецы, как появилось — не знаю»). Мастер филиала
+  // оформил заказ «в долг к головному» — у головного сразу встаёт заявка-основание (source='branch_done', мать —
+  // карточка мастера) на того же заказчика. Заказчик видел обе: ЗК-287 и ПР-0709 на один и тот же товар. Основание
+  // ему не показываем, пока в списке есть сама карточка мастера.
+  const have = new Set(rows.map(r => String(r.id)))
+  const list = rows.filter(r => !(r.source === 'branch_done' && r.parentCardId && have.has(String(r.parentCardId))))
+  // Что заказчик убрал САМ (правка своей карточки), «минусом» не считаем: у кабинета филиала свои — все пользователи
+  // его орг, у клиента головного — только он сам.
+  const self = new Set<string>(viewerName ? [viewerName] : [])
+  const org: any = await refsRepo.orgById(orgId)
+  if (org && org.kind !== 'hq') {
+    const { listUsers } = await import('../repositories/user.repo')
+    for (const u of await listUsers() as any[]) if (String(u.orgId) === String(orgId)) self.add(String(u.name))
+  }
+  return attachGone(await withPositions(list), self)
+}
+
+// «МИНУС ПОЗИЦИЯ» (слово владельца 17.12.2026: «заказчик отправляет 14 позиций и получает 13 — должна быть надпись
+// „1 позиция минус“ и её статус: в закупе, в рассмотрении или удалён»). К карточке заказчика дописываем, чего в ней
+// уже нет против заказанного: позиции, уехавшие в карточку-продолжение «…-2» (закуп пришёл не весь, логист отложил,
+// кусок провели отдельно), и удалённые (журнал). Только чтение.
+export async function attachGone(cards: any[], self: Set<string> = new Set()) {
+  if (!cards.length) return cards
+  const { parseGone } = await import('../lib/posGone')
+  const ids = cards.map(c => String(c.id))
+  const [conts, hist] = await Promise.all([repo.continuationsOf(ids), repo.goneHistory(ids)])
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const contOf = new Map<string, any[]>()
+  for (const id of ids) {
+    const re = new RegExp('^' + esc(id) + '-\\d+$')
+    const mine = (conts as any[]).filter(c => re.test(String(c.id)) && c.kind !== 'purchase')
+    if (mine.length) contOf.set(id, mine)
+  }
+  const contIds = Array.from(new Set(Array.from(contOf.values()).flat().map(c => String(c.id))))
+  const procRepo = await import('../repositories/procurement.repo')
+  const [cPos, waiting] = await Promise.all([
+    repo.positionsByCards(contIds),
+    contIds.length ? procRepo.positionsWaitingProcure(contIds) : Promise.resolve(new Set<string>()),
+  ])
+  const nm = (p: any) => String(p.name1c || p.oral || '').trim()
+  return cards.map(c => {
+    const gone: any[] = []
+    const ownIds = new Set((c.positions || []).map((p: any) => String(p.id)))
+    const have = new Set((c.positions || []).map((p: any) => nm(p).toLowerCase()))
+    for (const k of contOf.get(String(c.id)) || []) {
+      for (const p of (cPos as any[]).filter(x => String(x.cardId) === String(k.id))) {
+        const state = k.isCancelled ? 'deleted'
+          : p.status === 'Доставлено' || k.linkedDocId ? 'done'
+          : k.status === 'Ждёт закупа' || (waiting as Set<string>).has(`${k.id}::${nm(p).toLowerCase()}`) ? 'buy'
+          : k.screen === 'outgoing' ? 'road'
+          : ['incoming', 'reception'].includes(k.screen) ? 'review' : 'done'
+        gone.push({ name: nm(p), qty: Number(p.qty), unit: p.unit || 'шт', state, card: String(k.id),
+          part: !!(p.originPosId && ownIds.has(String(p.originPosId))) || undefined })
+      }
+    }
+    for (const h of (hist as any[]).filter(x => String(x.cardId) === String(c.id))) {
+      if (self.has(String(h.userName || ''))) continue
+      const g = parseGone(h.detail)
+      // Старые записи журнала без имени («Позиция удалена») не показываем — нечего назвать. Позицию, которую убрали
+      // и тут же завели заново (правка), минусом не считаем: товар с тем же именем в карточке есть.
+      if (!g || have.has(g.name.trim().toLowerCase())) continue
+      gone.push({ name: g.name, qty: g.qty, unit: g.unit, state: 'deleted', by: h.userName || undefined })
+    }
+    if (!gone.length) return c
+    const minus = gone.filter(g => !g.part).length
+    return { ...c, gone, goneCount: minus, orderedCount: (c.positions || []).length + minus }
+  })
 }
 
 // «Провести все»: карточки К учёту (кроме отложенных) → в бухгалтерию.
@@ -991,8 +1058,10 @@ export async function deletePosition(cardId: string, posId: string, actor?: Sess
   // Правило: в карточке всегда ≥1 позиция. Последнюю удалять нельзя (пустая карточка = баг).
   const n = await repo.countPositions(cardId)
   if (n <= 1) return { ok: false as const, error: 'Нельзя удалить последнюю позицию — в карточке должна остаться хотя бы одна (отмените всю карточку)' }
+  const gonePos: any = (await repo.positionsByCard(cardId) as any[]).find(p => String(p.id) === String(posId))
   await repo.deletePosition(posId)
-  await repo.insertHistory({ cardId, action: 'deletePos', detail: 'Позиция удалена', userName: actor?.name || 'Система' })
+  const { goneDetail } = await import('../lib/posGone')
+  await repo.insertHistory({ cardId, action: 'deletePos', detail: gonePos ? goneDetail(gonePos.name1c || gonePos.oral, gonePos.qty, gonePos.unit) : 'Позиция удалена', userName: actor?.name || 'Система' })
   return { ok: true }
 }
 

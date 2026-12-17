@@ -28,6 +28,8 @@ import SpecProjectWorkbench from '@/components/portals/SpecProjectWorkbench'
 import ContragentPicker from '@/components/ContragentPicker'
 import IncomingCall from '@/components/portals/IncomingCall'
 import FreeReturnSheet from '@/components/FreeReturnSheet'
+import CopyIcon from '@/components/CopyIcon'
+import { copyText } from '@/lib/copyText'
 
 const PRIMARY = '#d4613a', BG = '#f1efec'
 type Tab = 'production' | 'spec' | 'sheets' | 'produce' | 'out' | 'new' | 'finance' | 'shift' | 'profit' | 'docs'
@@ -202,6 +204,22 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   const custName = (o: any) => cags.find((c: any) => c.id === o.contactId)?.name || ''
   // Комментарий карточки для показа рядом с именем (кроме служебной метки прямого заказа).
   const cmt = (o: any) => { const c = (o?.comment || '').trim(); return c && c !== 'Прямой заказ на производство' ? c : '' }
+  // 📋 КОПИРОВАТЬ КАРТОЧКУ (слово владельца 17.12.2026: «нам в карточках надо иконку копировать тут»): тот же значок и тот же
+  // текст, что на доске логиста и в «Моих заявках» — номер · время, заказчик, позиции с количеством (наш алиас), всего.
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  async function copyCard(o: any) {
+    const ps = ((details[o.id]?.positions || o.positions || []) as any[]).filter(p => Number(p.qty) > 0)
+    const who = custName(o) || o.toName || o.fromName || ''
+    const text = [o.id + ' · ' + fmtCreated(o.createdAt), ...(who ? ['от ' + who] : []),
+      ...ps.map((p, i) => (i + 1) + '. ' + (p.alias || p.name1c || p.oral || '') + ' — ' + Number(p.qty) + ' ' + (p.unit || 'шт')), 'Всего позиций: ' + ps.length].join(String.fromCharCode(10))
+    if (await copyText(text)) { setCopiedId(o.id); setTimeout(() => setCopiedId(c => (c === o.id ? null : c)), 1500) }
+    else showMsg('Не удалось скопировать')
+  }
+  const CopyBtn = ({ o }: { o: any }) => (o.positions || []).length > 0 ? (
+    <button type="button" title="Скопировать карточку с позициями" aria-label="Скопировать карточку" onClick={e => { e.stopPropagation(); copyCard(o) }}
+      style={{ border: '1px solid #e6e2dc', background: copiedId === o.id ? '#eaf7ef' : '#fff', color: copiedId === o.id ? '#1f7a4d' : '#7a7368', borderRadius: 7, padding: '4px 6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, fontFamily: 'inherit', flexShrink: 0 }}>
+      <CopyIcon size={14} />{copiedId === o.id && 'скопировано'}</button>
+  ) : null
   const NoteTag = ({ o }: { o: any }) => cmt(o) ? <span style={{ fontSize: 12, color: '#7a3aaa', background: '#f3eeff', padding: '2px 8px', borderRadius: 20, fontWeight: 600, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={cmt(o)}>💬 {cmt(o)}</span> : null
   // База стола мастера: плечо-1 ИЛИ прямой заказ (ЗК), не отменён, не закрыт. Частично-отправленная
   // карточка (часть позиций уже у логиста, часть в работе) остаётся тут, пока есть leg=1.
@@ -444,7 +462,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
         <div style={{ padding: '14px 16px', cursor: 'pointer' }} onClick={() => openOrder(o.id)}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: 14, color: PRIMARY }}>{o.id}</span><StatusBadge status={o.status} /></div>
-            <span style={{ fontSize: 12, color: '#5f5952', flexShrink: 0 }}>🕒 {fmtCreated(o.createdAt)}</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}><span style={{ fontSize: 12, color: '#5f5952' }}>🕒 {fmtCreated(o.createdAt)}</span><CopyBtn o={o} /></span>
           </div>
           <div style={{ fontSize: 14, marginBottom: 8 }}><strong>{o.fromName || 'не распределено'}</strong>{custName(o) && <span style={{ color: '#4a4640', fontSize: 13, marginLeft: 8, fontWeight: 600 }}>· 👤 {custName(o)}</span>}{o.deadline && <span style={{ color: '#5f5952', fontSize: 13, marginLeft: 8 }}>до {fmtDate(o.deadline)}</span>}</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><div style={{ flex: 1, height: 5, background: '#f1efec', borderRadius: 3, overflow: 'hidden' }}><div style={{ height: '100%', width: `${pct}%`, background: barColor(pct), borderRadius: 3, transition: 'width .3s' }} /></div><span style={{ fontSize: 13, fontWeight: 700, color: barColor(pct), minWidth: 36, textAlign: 'right' }}>{pct}%</span></div>
@@ -860,6 +878,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
                           : <span style={{ fontSize: 11.5, background: '#e8f5ee', color: '#2e8a5e', padding: '2px 9px', borderRadius: 20, fontWeight: 800 }} title="Оплачено полностью">✓ оплачено</span>}
                       <NoteTag o={o} />
                       <span style={{ fontSize: 12, color: '#5f5952', marginLeft: 'auto' }}>🕒 {fmtCreated(o.createdAt)}</span>
+                      <CopyBtn o={o} />
                     </div>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 8 }}>
                       <span style={{ fontSize: 16, fontWeight: 700, color: '#26231f', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>👤 {custName(o) || o.toName || 'Без клиента'}</span>
@@ -908,6 +927,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
                       {debtLeft > 0 && <span style={{ fontSize: 11.5, background: '#fde3d0', color: '#c0532a', padding: '2px 9px', borderRadius: 20, fontWeight: 800 }} title="Забрано в долг — не погашено">🟠 долг {debtLeft.toLocaleString('ru-RU')} ₸</span>}
                       <NoteTag o={o} />
                       <span style={{ fontSize: 12, color: '#5f5952', marginLeft: 'auto' }}>🕒 {fmtCreated(o.createdAt)}</span>
+                      <CopyBtn o={o} />
                     </div>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 8 }}>
                       <span style={{ fontSize: 16, fontWeight: 700, color: '#26231f', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>👤 {custName(o) || o.toName || 'Без клиента'}</span>

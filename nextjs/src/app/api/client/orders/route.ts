@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
   const s = await sessionFromRequest(req)
   if (!s) return NextResponse.json({ error: 'Не авторизован' }, { status: 401 })
   const t = await resolveTarget(s, new URL(req.url).searchParams.get('uid'))
-  return NextResponse.json(await listForClient(t.orgId, t.id, t.contragentId))
+  return NextResponse.json(await listForClient(t.orgId, t.id, t.contragentId, t.name))
 }
 
 export async function POST(req: NextRequest) {

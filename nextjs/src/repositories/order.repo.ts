@@ -1,7 +1,7 @@
 // Заявки-карточки Улкана (только запросы Drizzle).
 import { db, sqlClient } from '../lib/db'
 import { orders, orderPositions, orderHistory, products, contragents, users, organizations, procurementLinks, warehouses } from '../db/schema'
-import { and, or, eq, ne, isNull, desc, inArray, sql } from 'drizzle-orm'
+import { and, or, eq, ne, isNull, desc, inArray, like, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
 // Кабинет-юзер заказчика по его контрагенту (чтобы заказ «от имени» появился в его кабинете).
@@ -171,6 +171,18 @@ export function insertShortCard(
 export const updateLinkQty = (id: string, qty: string) => db.update(procurementLinks).set({ qty }).where(eq(procurementLinks.id, id))
 export const deleteLinksByIds = (ids: string[]) =>
   ids.length ? db.delete(procurementLinks).where(inArray(procurementLinks.id, ids)) : Promise.resolve()
+
+// Карточки-продолжения («…-2», «…-3») этих карточек — для пометки «минус позиция» в кабинете заказчика.
+export async function continuationsOf(cardIds: string[]) {
+  if (!cardIds.length) return [] as any[]
+  const pats = cardIds.map(id => id.replace(/[\\%_]/g, m => '\\' + m) + '-%')
+  return await db.select().from(orders).where(or(...pats.map(p => like(orders.id, p))))
+}
+// Записи журнала об удалённых позициях этих карточек.
+export const goneHistory = (cardIds: string[]) => cardIds.length
+  ? db.select({ cardId: orderHistory.cardId, detail: orderHistory.detail, userName: orderHistory.userName }).from(orderHistory)
+      .where(and(inArray(orderHistory.cardId, cardIds), eq(orderHistory.action, 'deletePos'))).orderBy(orderHistory.createdAt)
+  : Promise.resolve([] as Array<{ cardId: string; detail: string; userName: string }>)
 
 export const listByScreen = (orgId: string, screen: string) =>
   db.select().from(orders).where(and(eq(orders.orgId, orgId), eq(orders.screen, screen)))
