@@ -69,6 +69,15 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
     if (fParty && !namesOf(partyOf(d)).includes(fParty)) return false
     return true
   })
+  // КОЛОНКА «КОММЕНТАРИЙ» РАСХОДНЫХ (слово владельца 17.12.2026: «колонку „Накладная на" скрой, она дублируется, вместо неё
+  // комменты — чтобы его слова сразу видно были»). Слова заказчика — комментарий карточки-основания; комментарий самой
+  // накладной показываем, только если его вписали руками: служебный («Из заявки ПР-…») повторяет номер и ничего не говорит.
+  const AUTO_NOTE = /^(Из заявки|Продажа клиенту через филиал|Отгрузка получателю по|Отгрузка нам|Отправлено заказчику из|Зеркало (расхода|прихода)|Продажа головному|Долг к головному)/
+  const commentOf = (d: any) => {
+    const card = String(d.cardComment || '').trim()
+    const note = String(d.note || '').trim()
+    return [card, note && !AUTO_NOTE.test(note) && note !== card ? note : ''].filter(Boolean).join(' · ')
+  }
   const hasFilter = !!(dFrom || dTo || fSup || fParty)
   const clearFilters = () => { setDFrom(''); setDTo(''); setFSup(''); setFParty('') }
 
@@ -139,9 +148,10 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
         : (
           <div style={{ background: '#fff', borderRadius: 14, boxShadow: '0 0 0 1.5px #e6e2dc', overflow: 'hidden' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-              {/* Расход: движение трёхстороннее — «Накладная на» (на кого выписана),
-                  «Заказчик» (кому товар) и «Поставщик» (от кого он для заказчика). */}
-              <thead><tr style={{ color: COLORS.textMuted, fontSize: 11, background: '#faf8f6' }}>{(kind === 'in' ? ['Номер', 'Дата', 'Поставщик', 'Заказчик', 'Сумма', 'Статус'] : ['Номер', 'Дата', 'Накладная на', 'Заказчик', 'Поставщик', 'Себест.', 'Сумма', 'Статус']).map((h, i) => <th key={h} style={{ textAlign: (kind === 'in' ? i >= 4 : i >= 5) ? 'right' : 'left', padding: '8px 16px' }}>{h}</th>)}</tr></thead>
+              {/* Расход: «Заказчик» (кому товар), его «Комментарий» и «Поставщик» (от кого товар для заказчика).
+                  Колонки «Накладная на» нет: у головного она повторяла заказчика. Когда накладная выписана НЕ на
+                  заказчика (филиал продал в долг к головному — на мост), это стоит мелко под заказчиком. */}
+              <thead><tr style={{ color: COLORS.textMuted, fontSize: 11, background: '#faf8f6' }}>{(kind === 'in' ? ['Номер', 'Дата', 'Поставщик', 'Заказчик', 'Сумма', 'Статус'] : ['Номер', 'Дата', 'Заказчик', 'Комментарий', 'Поставщик', 'Себест.', 'Сумма', 'Статус']).map((h, i) => <th key={h} style={{ textAlign: (kind === 'in' ? i >= 4 : i >= 5) ? 'right' : 'left', padding: '8px 16px' }}>{h}</th>)}</tr></thead>
               <tbody>
                 {filteredDocs.map(d => {
                   const notReviewed = d.status !== 'cancelled' && !d.reviewed
@@ -154,8 +164,13 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
                     <td onClick={e => { e.stopPropagation(); setOpenDocId(d.id) }} title="Открыть накладную (по строке — выделить)" style={{ padding: '8px 16px', fontWeight: 600, color: COLORS.primary, textDecoration: 'underline' }}>{d.number} {d.transit && <span style={{ fontSize: 11, fontWeight: 700, color: '#c2570f', background: '#ffe8d6', padding: '1px 7px', borderRadius: 20 }}>🔀 сквозная</span>}
                       {noPrice && <span title={`${(d as any).noPrice} строк(и) без цены — откройте и впишите`} style={{ fontSize: 11, fontWeight: 800, color: '#b03020', background: '#ffe3dc', padding: '1px 7px', borderRadius: 20, marginLeft: 4, whiteSpace: 'nowrap' }}>⚠ без цены · {(d as any).noPrice}</span>}</td>
                     <td style={{ padding: '8px 16px', color: COLORS.textMuted, whiteSpace: 'nowrap' }}>{fmtDMY(d.date)}</td>
-                    <td style={{ padding: '8px 16px' }} title={kind === 'out' ? 'На кого выписана накладная: клиент (продали сами) или мост головного (в долг к нему)' : undefined}>{d.contragent || '—'}</td>
-                    {kind === 'out' && <td style={{ padding: '8px 16px' }} title="Заказчик: кому назначен товар">{d.customer || d.contragent || '—'}</td>}
+                    {kind === 'in' && <td style={{ padding: '8px 16px' }}>{d.contragent || '—'}</td>}
+                    {kind === 'out' && <td style={{ padding: '8px 16px' }} title="Заказчик: кому назначен товар">{d.customer || d.contragent || '—'}
+                      {d.customer && d.contragent && d.customer !== d.contragent && <div title="На кого выписана накладная (в долг к нему)" style={{ fontSize: 11, color: COLORS.textMuted }}>накладная на: {d.contragent}</div>}</td>}
+                    {kind === 'out' && (() => { const cm = commentOf(d); return (
+                      <td title={cm || undefined} style={{ padding: '8px 16px', maxWidth: 340, color: cm ? COLORS.text : '#c9c3ba' }}>
+                        <div style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{cm || '—'}</div>
+                      </td>) })()}
                     {/* Приход: заказчик (для кого закупали). Расход: поставщик (у кого этот товар куплен). */}
                     <td style={{ padding: '8px 16px' }} title={kind === 'in' ? 'Заказчик (конечный клиент) из карточки-основания — для кого / на кого долг' : 'Поставщик для заказчика: головной, если продано в долг к нему, иначе сам филиал'}>{(kind === 'in' ? d.customer : (d as any).supplier) || '—'}</td>
                     {kind === 'out' && <td style={{ padding: '8px 16px', textAlign: 'right', color: COLORS.textMuted }} title="Себестоимость = Σ(кол-во × приходная цена)">{fmtMoney(Number(d.cost || 0))} ₸</td>}

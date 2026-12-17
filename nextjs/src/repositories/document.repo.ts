@@ -159,6 +159,9 @@ export function listInvoices(orgId: string, type: string | string[]) {
       status: documents.status, operation: documents.operation, reviewed: documents.reviewed,
       contragentAccepted: documents.contragentAccepted, contragentId: documents.contragentId, contragent: contragents.name,
       sourceOrderId: documents.sourceOrderId,   // карточка-основание → из неё строится дерево ЗКП → ПРД
+      // Комментарий: слова заказчика из карточки-основания и комментарий самой накладной — колонка «Комментарий» списка.
+      note: documents.comment,
+      cardComment: sql<string>`(select oc0.comment from ${orders} oc0 where oc0.id = ${documents.sourceOrderId})`,
       // Строки без цены (сумма 0): по такому товару себестоимость и прибыль посчитать нельзя —
       // в списке накладная помечается знаком ⚠, чтобы головной вписал цену.
       noPrice: sql<number>`(select count(*) from ${documentLines} dl where dl.document_id = ${documents.id} and dl.role = 'main' and coalesce(dl.amount,0) = 0)::int`,
