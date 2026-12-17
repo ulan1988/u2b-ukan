@@ -4,7 +4,7 @@ import { izdelieError, izdelieErrorIn } from '../lib/izdelieRule'
 import type { CreatePurchaseInput, CreateSaleInput } from '../dto/document.dto'
 import type { CreateProductionInput } from '../dto/production.dto'
 import * as docRepo from '../repositories/document.repo'
-import { docNumber, today, invoiceNumber } from '../lib/num'
+import { docNumber, today, invoiceNumber, toYMD } from '../lib/num'
 import { lineAmount } from '../lib/lineAmount'
 
 // ИЗДЕЛИЕ — ТОЛЬКО С ЦВЕТОМ И СМ (правило владельца 09.12.2026). Проверка ручной накладной
@@ -982,49 +982,122 @@ export async function purgeDocument(docId: string, actor?: any) {
 // сумма складывается. РАСХОДНЫЕ НЕ ТРОГАЕМ — долг заказчиков и их накладные как были.
 // ⚠ По [[Правилу Домино]]: если дни разные, движения источника встают ДНЁМ ПРИЁМНИКА
 // (решение владельца 21.11.2026) — остаток на дату между этими днями изменится.
-export async function mergeInvoices(targetId: string, srcIds: string[], actor?: { name?: string } | null) {
+// ОБЪЕДИНЯЮТСЯ И РАСХОДНЫЕ (слово владельца 17.12.2026: «хочу отсюда прямо объединить накладные — держать и кидать на
+// накладную… „вы хотите объединить?" — да — и всё объединились»). Правило то же, что у приходных: одна орг, один вид,
+// один контрагент (у приходной — поставщик, у расходной — покупатель). ДОМИНО: у накладных на филиал есть зеркала в его
+// книге (parent_doc_id) — они объединяются тоже, иначе у филиала под одной нашей накладной остались бы две. Чек кассы
+// так не объединяется (у него свои оплаты, возвраты и правка), сквозная со складской — тоже.
+const MERGE_TYPES = ['purchase', 'sale']
+const mergeWord = (type: string) => type === 'sale' ? { doc: 'расходная', who: 'покупатель' } : { doc: 'приходная', who: 'поставщик' }
+
+// Почему ЭТИ две накладные нельзя объединить (null — можно).
+async function mergeRefusal(t: any, s: any): Promise<string | null> {
+  if (!s) return 'Накладная-источник не найдена'
+  if (String(s.id) === String(t.id)) return 'Это одна и та же накладная'
+  const w = mergeWord(t.type)
+  if (s.orgId !== t.orgId) return `${s.number}: другая организация`
+  if (s.type !== t.type) return `${s.number}: это не ${w.doc}`
+  if (s.contragentId !== t.contragentId) return `${s.number}: другой ${w.who}`
+  if (s.status === 'cancelled') return `${s.number}: отменена`
+  if (!!(s as any).transit !== !!(t as any).transit) return `${s.number}: одна накладная сквозная (мимо склада), другая со склада — так не объединяем`
+  if (t.type === 'sale' && await docRepo.isCashierDoc(s.id)) return `${s.number}: это чек кассы — чеки не объединяются`
+  return null
+}
+async function mergeTargetRefusal(t: any): Promise<string | null> {
+  if (!t) return 'Накладная не найдена'
+  if (!MERGE_TYPES.includes(t.type)) return 'Объединять можно приходные и расходные'
+  if (t.status === 'cancelled') return 'Накладная отменена'
+  if (!t.contragentId) return `У накладной не указан ${mergeWord(t.type).who}`
+  if (t.type === 'sale' && await docRepo.isCashierDoc(t.id)) return `${t.number}: это чек кассы — чеки не объединяются`
+  return null
+}
+
+export async function mergeInvoices(targetId: string, srcIds: string[], actor?: { name?: string } | null, depth = 0): Promise<any> {
   const [t] = await docRepo.getDoc(targetId)
-  if (!t) return { ok: false as const, error: 'Накладная не найдена' }
-  if (t.type !== 'purchase') return { ok: false as const, error: 'Объединять можно только приходные' }
-  if (t.status === 'cancelled') return { ok: false as const, error: 'Накладная отменена' }
-  if (!t.contragentId) return { ok: false as const, error: 'У накладной не указан поставщик' }
-
-  const numbers: string[] = []
-  const ins: string[] = [t.inNumber || ''].filter(Boolean)
-  let total = Number(t.total || 0)
-  let moved = 0
-
-  for (let i = 0; i < srcIds.length; i++) {
-    const sid = srcIds[i]
+  const bad = await mergeTargetRefusal(t)
+  if (bad) return { ok: false as const, error: bad }
+  // Сначала проверяем ВСЕ источники — чтобы не объединить половину и не остановиться на отказе.
+  const srcs: any[] = []
+  for (const sid of srcIds) {
     if (sid === targetId) continue
     const [s] = await docRepo.getDoc(sid)
-    if (!s) return { ok: false as const, error: 'Накладная-источник не найдена' }
-    if (s.orgId !== t.orgId) return { ok: false as const, error: `${s.number}: другая организация` }
-    if (s.type !== 'purchase') return { ok: false as const, error: `${s.number}: это не приходная` }
-    if (s.contragentId !== t.contragentId) return { ok: false as const, error: `${s.number}: другой поставщик` }
-    if (s.status === 'cancelled') return { ok: false as const, error: `${s.number}: отменена` }
+    const why = await mergeRefusal(t, s)
+    if (why) return { ok: false as const, error: why }
+    srcs.push(s)
+  }
+  if (!srcs.length) return { ok: false as const, error: 'Нечего объединять' }
 
-    await docRepo.mergeDocInto(targetId, sid, t.number, t.date, s.number, 1000 * (i + 1))
+  const numbers: string[] = []
+  const mirrors: string[] = []
+  const ins: string[] = [t.inNumber || ''].filter(Boolean)
+  let total = Number(t.total || 0)
+  const kidsT = await docRepo.mirrorKids(targetId)
+
+  for (let i = 0; i < srcs.length; i++) {
+    const s = srcs[i]
+    const kidsS = await docRepo.mirrorKids(s.id)
+    await docRepo.mergeDocInto(targetId, s.id, t.number, t.date, s.number, 1000 * (i + 1))
     total += Number(s.total || 0)
     numbers.push(s.number)
     if (s.inNumber) ins.push(s.inNumber)
-    moved++
-    await docRepo.insertDocHistory({ documentId: sid, action: 'merge', detail: `Объединена в ${t.number}`, userName: actor?.name || 'Система' } as any)
+    await docRepo.insertDocHistory({ documentId: s.id, action: 'merge', detail: `Объединена в ${t.number}`, userName: actor?.name || 'Система' } as any)
+    // Домино: зеркало источника вливается в зеркало приёмника (та же орг, тот же вид и контрагент).
+    for (const ks of kidsS) {
+      const kt = kidsT.find(k => k.orgId === ks.orgId && k.type === ks.type && k.contragentId === ks.contragentId)
+      if (!kt || depth >= 3) { kidsT.push(ks); continue }
+      const r = await mergeInvoices(kt.id, [ks.id], actor, depth + 1)
+      if (r?.ok) mirrors.push(`${ks.orgName}: ${ks.number} → ${kt.number}`)
+      else await docRepo.insertDocHistory({ documentId: targetId, action: 'merge', detail: `⚠ Зеркало ${ks.number} не объединено: ${r?.error || 'ошибка'}`, userName: actor?.name || 'Система' } as any)
+    }
   }
-  if (!moved) return { ok: false as const, error: 'Нечего объединять' }
 
   const number = [t.number, ...numbers].join(' + ')
   const comment = [t.comment || '', `объединено: ${numbers.join(', ')}`].filter(Boolean).join(' · ')
   await docRepo.applyMergeHead(targetId, number, Math.round(total * 100) / 100, ins.length ? ins.join(', ') : null, comment)
-  await docRepo.insertDocHistory({ documentId: targetId, action: 'merge', detail: `Объединены накладные: ${numbers.join(', ')} · сумма ${Math.round(total)} ₸`, userName: actor?.name || 'Система' } as any)
-  return { ok: true as const, number, numbers, total: Math.round(total * 100) / 100, count: moved }
+  await docRepo.insertDocHistory({ documentId: targetId, action: 'merge', detail: `Объединены накладные: ${numbers.join(', ')} · сумма ${Math.round(total)} ₸${mirrors.length ? ' · зеркала: ' + mirrors.join('; ') : ''}`, userName: actor?.name || 'Система' } as any)
+  return { ok: true as const, number, numbers, total: Math.round(total * 100) / 100, count: srcs.length, mirrors }
 }
 
-// Кандидаты на объединение: приходные того же поставщика в этой орг (кроме самой).
+// ЧТО ПРОИЗОЙДЁТ при объединении — для контрольного вопроса. Ничего не меняет.
+export async function mergePlan(targetId: string, srcIds: string[]) {
+  const [t] = await docRepo.getDoc(targetId)
+  const bad = await mergeTargetRefusal(t)
+  if (bad) return { ok: false as const, error: bad }
+  const w = mergeWord(t.type)
+  const money = (n: number) => (Math.round(n * 100) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const dmy = (v: any) => { const k = toYMD(v); return k ? `${k.slice(8, 10)}.${k.slice(5, 7)}.${k.slice(0, 4)}` : '' }
+  const [cag] = await docRepo.contragentById(String(t.contragentId))
+  const kidsT = await docRepo.mirrorKids(targetId)
+  const lines: string[] = []
+  const numbers: string[] = []
+  let total = Number(t.total || 0)
+  for (const sid of srcIds) {
+    if (sid === targetId) continue
+    const [s] = await docRepo.getDoc(sid)
+    const why = await mergeRefusal(t, s)
+    if (why) return { ok: false as const, error: why }
+    numbers.push(s.number)
+    total += Number(s.total || 0)
+    lines.push(`${s.number} (${money(Number(s.total || 0))} ₸, ${dmy(s.date)}) вольётся в ${t.number} (${money(Number(t.total || 0))} ₸, ${dmy(t.date)}).`)
+    if (toYMD(s.date) !== toYMD(t.date)) lines.push(`⚠ Разные дни: товар и долг по ${s.number} встанут днём ${dmy(t.date)} — остаток склада и долг на даты между ними изменятся.`)
+    for (const ks of await docRepo.mirrorKids(s.id)) {
+      const kt = kidsT.find(k => k.orgId === ks.orgId && k.type === ks.type && k.contragentId === ks.contragentId)
+      if (kt) lines.push(`У «${ks.orgName}» тоже объединятся: ${ks.number} → ${kt.number}.`)
+      else { lines.push(`У «${ks.orgName}» накладная ${ks.number} останется отдельной, но будет привязана к объединённой.`); kidsT.push(ks) }
+    }
+  }
+  if (!numbers.length) return { ok: false as const, error: 'Нечего объединять' }
+  lines.push(`Строки, движения склада, себестоимость и оплаты переедут; сумма станет ${money(total)} ₸, номер — «${[t.number, ...numbers].join(' + ')}».`)
+  lines.push(t.type === 'sale' ? `Долг покупателя «${(cag as any)?.name || ''}» в сумме не меняется.` : `Долг поставщику «${(cag as any)?.name || ''}» в сумме не меняется; расходные не трогаем.`)
+  lines.push('Вернуть можно: открыть накладную → «🔗 Объединить» → «✂ Разъединить».')
+  return { ok: true as const, dry: true, target: t.number, numbers, total: Math.round(total * 100) / 100, who: w.who, contragent: (cag as any)?.name || '', lines }
+}
+
+// Кандидаты на объединение: накладные того же вида и контрагента в этой орг (кроме самой).
 export async function mergeCandidates(docId: string) {
   const [d] = await docRepo.getDoc(docId)
-  if (!d || d.type !== 'purchase' || !d.contragentId) return []
-  return docRepo.mergeCandidates(d.orgId, docId, d.contragentId)
+  if (!d || !MERGE_TYPES.includes(d.type) || !d.contragentId) return []
+  return docRepo.mergeCandidates(d.orgId, docId, d.contragentId, d.type)
 }
 
 // Накладные, влитые в эту (для кнопки «✂ Разъединить»).
@@ -1042,6 +1115,12 @@ export async function unmergeInvoice(targetId: string, srcId: string, actor?: { 
   const log = await docRepo.mergeLogOf(srcId)
   if (!log) return { ok: false as const, error: 'Нет записи объединения — разъединить нечем' }
 
+  // Домино назад: зеркало источника было влито в зеркало приёмника — сначала возвращаем его.
+  for (const kid of (log.kidsP || []) as string[]) {
+    const [k] = await docRepo.getDoc(kid)
+    const into = String((k as any)?.mergedInto || '')
+    if (into) await unmergeInvoice(into, kid, actor)
+  }
   await docRepo.unmergeDocFromLog(targetId, srcId, log)
 
   const srcNum = log.number || s.number

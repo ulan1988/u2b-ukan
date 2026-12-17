@@ -42,7 +42,7 @@ export const movementBoard = (orgId: string, date?: string) => getObj(`/api/move
 export const mergeInfo = (id: string) => getObj(`/api/documents/${id}/merge`, { candidates: [], merged: [] } as any)
 // Разъединить: вернуть влитую накладную обратно отдельной.
 export const unmergeDoc = (id: string, src: string) => send(`/api/documents/${id}/merge?src=${encodeURIComponent(src)}`, 'DELETE')
-export const mergeDocs = (id: string, ids: string[]) => post(`/api/documents/${id}/merge`, { ids })
+export const mergeDocs = (id: string, ids: string[], dry = false) => post(`/api/documents/${id}/merge${dry ? '?dry=1' : ''}`, { ids })
 
 // Перепривязка партии приходной («изменить заказчика»): что в партии и кому можно отдать; сама перестановка.
 export const lotInfo = (id: string, productId?: string) => getObj(`/api/documents/${id}/lot${productId ? `?productId=${productId}` : ''}`, { ok: false, items: [], candidates: [] } as any)

@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import OrderCard from '@/components/admin/OrderCard'
 import { useAdmin } from '@/components/admin/AdminChrome'
 
@@ -7,6 +7,7 @@ import { COLORS } from '@/lib/colors'
 import { fmtMoney, fmtDMY, ymdKey } from '@/lib/adminFmt'
 import { postInvoice } from '@/lib/adminApi'
 import { useLiveData } from '@/lib/live'
+import { mergeDocs } from '@/lib/api/docs'
 
 // kind: 'in' = приходные (закуп/возврат), 'out' = расходные (продажа).
 // Готовит карточки с экрана «К учёту» и превращает их в ERP-документы.
@@ -78,6 +79,38 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
     const note = String(d.note || '').trim()
     return [card, note && !AUTO_NOTE.test(note) && note !== card ? note : ''].filter(Boolean).join(' · ')
   }
+  // ОБЪЕДИНЕНИЕ ПЕРЕТАСКИВАНИЕМ (слово владельца 17.12.2026: «держать и кидать на накладную… „вы хотите объединить?" —
+  // да — и всё объединились»). Взял строку, бросил на другую накладную ТОГО ЖЕ контрагента — та, что тянули, вливается
+  // в ту, на которую бросили. Сервер сначала рассказывает, что произойдёт (домино), и только после «Да» объединяет.
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
+  const [mAsk, setMAsk] = useState<null | { src: any; dst: any; lines: string[]; error?: string; loading?: boolean }>(null)
+  const [mBusy, setMBusy] = useState(false)
+  const mLock = useRef(false)
+  const mAt = useRef(0)
+  const canDrop = (d: any) => { const s = dragId && docs.find(x => x.id === dragId); return !!s && s.id !== d.id && !!s.contragentId && s.contragentId === d.contragentId && d.status !== 'cancelled' }
+  async function askMerge(srcId: string, dst: any) {
+    const src = docs.find(x => x.id === srcId)
+    setDragId(null); setOverId(null)
+    if (!src || src.id === dst.id) return
+    mAt.current = Date.now()
+    setMAsk({ src, dst, lines: [], loading: true })
+    const r: any = await mergeDocs(dst.id, [src.id], true)
+    if (!r?.ok) { setMAsk({ src, dst, lines: [], error: r?.error || 'Не удалось проверить' }); return }
+    mAt.current = Date.now()
+    setMAsk({ src, dst, lines: Array.isArray(r.data?.lines) ? r.data.lines : [] })
+  }
+  async function doMerge() {
+    if (!mAsk || mAsk.error || mAsk.loading || mLock.current) return
+    if (Date.now() - mAt.current < 500) return   // второй тап двойного нажатия
+    mLock.current = true; setMBusy(true)
+    const r: any = await mergeDocs(mAsk.dst.id, [mAsk.src.id])
+    mLock.current = false; setMBusy(false)
+    if (!r?.ok) { setMAsk({ ...mAsk, error: r?.error || 'Не удалось объединить' }); return }
+    setMAsk(null); setPicked(null)
+    setMsg('✅ Объединено: ' + (r.data?.number || ''))
+    loadDocs()
+  }
   const hasFilter = !!(dFrom || dTo || fSup || fParty)
   const clearFilters = () => { setDFrom(''); setDTo(''); setFSup(''); setFParty('') }
 
@@ -143,6 +176,7 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
         </div>
       )}
 
+      {dragId && <div style={{ fontSize: 12.5, color: '#2e6b4a', background: '#e6f4ec', borderRadius: 8, padding: '6px 12px', marginBottom: 8 }}>🔗 Бросьте на накладную того же {kind === 'in' ? 'поставщика' : 'покупателя'} — подходящие обведены зелёным. Она вольётся в ту, на которую бросите.</div>}
       {docs.length === 0 ? <div style={{ color: COLORS.textMuted, fontSize: 14, padding: 12 }}>Пока нет</div>
         : filteredDocs.length === 0 ? <div style={{ background: '#fff', borderRadius: 12, padding: 20, boxShadow: '0 0 0 1.5px #e6e2dc', color: COLORS.textMuted, fontSize: 14 }}>По фильтру ничего не найдено. <button onClick={clearFilters} style={{ border: 'none', background: 'none', color: COLORS.primary, cursor: 'pointer', fontFamily: 'inherit', fontSize: 14, textDecoration: 'underline', padding: 0 }}>Сбросить</button></div>
         : (
@@ -160,7 +194,14 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
                   const noPrice = d.status !== 'cancelled' && Number((d as any).noPrice || 0) > 0
                   return (
                   <tr key={d.id} onClick={() => setPicked(p => p === d.id ? null : d.id)} onDoubleClick={() => setOpenDocId(d.id)}
-                    style={{ borderTop: '1px solid #f1efec', cursor: 'pointer', outline: picked === d.id ? `2px solid ${COLORS.primary}` : 'none', outlineOffset: '-2px', background: picked === d.id ? '#eef5ff' : noPrice ? '#fdeeea' : d.transit ? '#fff4ea' : notReviewed ? '#fff8e1' : 'transparent' }} title={noPrice ? 'В накладной есть строки без цены — впишите цену, иначе себестоимость и прибыль считаются неверно' : d.transit ? 'Сквозная — товар мимо склада' : notReviewed ? 'Не проверено — откройте и проверьте цены/кол-во' : ''}>
+                    draggable={d.status !== 'cancelled'}
+                    onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', d.number || ''); setDragId(d.id) }}
+                    onDragEnd={() => { setDragId(null); setOverId(null) }}
+                    onDragOver={e => { if (canDrop(d)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (overId !== d.id) setOverId(d.id) } }}
+                    onDragLeave={() => { if (overId === d.id) setOverId(null) }}
+                    onDrop={e => { e.preventDefault(); if (dragId && canDrop(d)) askMerge(dragId, d) }}
+                    style={{ borderTop: '1px solid #f1efec', cursor: 'pointer', opacity: dragId === d.id ? 0.45 : 1,
+                      outline: overId === d.id ? '3px solid #2e8a5e' : dragId && canDrop(d) ? '2px dashed #7fc4a0' : picked === d.id ? `2px solid ${COLORS.primary}` : 'none', outlineOffset: '-2px', background: overId === d.id ? '#dff3e7' : picked === d.id ? '#eef5ff' : noPrice ? '#fdeeea' : d.transit ? '#fff4ea' : notReviewed ? '#fff8e1' : 'transparent' }} title={noPrice ? 'В накладной есть строки без цены — впишите цену, иначе себестоимость и прибыль считаются неверно' : d.transit ? 'Сквозная — товар мимо склада' : notReviewed ? 'Не проверено — откройте и проверьте цены/кол-во' : ''}>
                     <td onClick={e => { e.stopPropagation(); setOpenDocId(d.id) }} title="Открыть накладную (по строке — выделить)" style={{ padding: '8px 16px', fontWeight: 600, color: COLORS.primary, textDecoration: 'underline' }}>{d.number} {d.transit && <span style={{ fontSize: 11, fontWeight: 700, color: '#c2570f', background: '#ffe8d6', padding: '1px 7px', borderRadius: 20 }}>🔀 сквозная</span>}
                       {noPrice && <span title={`${(d as any).noPrice} строк(и) без цены — откройте и впишите`} style={{ fontSize: 11, fontWeight: 800, color: '#b03020', background: '#ffe3dc', padding: '1px 7px', borderRadius: 20, marginLeft: 4, whiteSpace: 'nowrap' }}>⚠ без цены · {(d as any).noPrice}</span>}</td>
                     <td style={{ padding: '8px 16px', color: COLORS.textMuted, whiteSpace: 'nowrap' }}>{fmtDMY(d.date)}</td>
@@ -186,6 +227,41 @@ export default function InvoicesScreen({ kind, orders, orgId, onReload, onOpen }
             </table>
           </div>
         )}
+
+      {/* КОНТРОЛЬНЫЙ ВОПРОС ОБЪЕДИНЕНИЯ: что во что вольётся и что поедет следом — строками с сервера. */}
+      {mAsk && (
+        <div onClick={() => { if (!mBusy) setMAsk(null) }} style={{ position: 'fixed', inset: 0, background: 'rgba(23,43,77,.5)', zIndex: 80, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: 16, width: 'min(620px, 100%)', maxHeight: '86vh', overflow: 'auto', padding: '22px 24px', boxShadow: '0 20px 60px rgba(0,0,0,.25)' }}>
+            <div style={{ fontWeight: 800, fontSize: 22, marginBottom: 6 }}>{mAsk.error ? 'Объединить нельзя' : 'Объединить накладные?'}</div>
+            <div style={{ fontSize: 13, color: COLORS.textMuted, marginBottom: 14 }}>{kind === 'in' ? 'Поставщик' : 'Покупатель'}: {mAsk.dst.contragent || '—'}</div>
+            <div style={{ display: 'flex', alignItems: 'stretch', gap: 10, marginBottom: 14 }}>
+              {[{ d: mAsk.src, cap: 'эту вливаем' }, { d: mAsk.dst, cap: 'в эту' }].map((x, i) => (
+                <div key={i} style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {i === 1 && <div style={{ fontSize: 24, color: '#2e8a5e', fontWeight: 800 }}>→</div>}
+                  <div style={{ flex: 1, borderRadius: 12, padding: '10px 12px', background: i === 1 ? '#e6f4ec' : '#f6f4f1', boxShadow: i === 1 ? '0 0 0 2px #2e8a5e' : '0 0 0 1.5px #e6e2dc' }}>
+                    <div style={{ fontSize: 11, color: COLORS.textMuted }}>{x.cap}</div>
+                    <div style={{ fontWeight: 800, fontSize: 15, overflowWrap: 'anywhere' }}>{x.d.number}</div>
+                    <div style={{ fontSize: 13 }}>{fmtDMY(x.d.date)} · <b>{fmtMoney(Number(x.d.total))} ₸</b></div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {mAsk.loading && <div style={{ fontSize: 14, color: COLORS.textMuted, padding: '6px 0 12px' }}>⏳ Проверяю, что поедет следом…</div>}
+            {mAsk.error && <div style={{ fontSize: 15, color: '#b03020', background: '#fdeeea', borderRadius: 10, padding: '10px 12px', marginBottom: 14 }}>{mAsk.error}</div>}
+            {!mAsk.error && mAsk.lines.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                {mAsk.lines.map((l, i) => (
+                  <div key={i} style={{ fontSize: 14, lineHeight: 1.45, padding: '5px 0', borderTop: i ? '1px solid #f1efec' : 'none', color: l.startsWith('⚠') ? '#8a5a00' : COLORS.text, fontWeight: l.startsWith('⚠') ? 700 : 400 }}>{l}</div>
+                ))}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button onClick={() => setMAsk(null)} disabled={mBusy} style={{ padding: '12px 22px', borderRadius: 10, border: '1.5px solid #e6e2dc', background: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>{mAsk.error ? 'Понятно' : '✕ Нет'}</button>
+              {!mAsk.error && <button onClick={doMerge} disabled={mBusy || !!mAsk.loading} style={{ padding: '12px 26px', borderRadius: 10, border: 'none', background: mBusy || mAsk.loading ? '#a9cdb9' : '#2e8a5e', color: '#fff', fontSize: 16, fontWeight: 800, cursor: mBusy || mAsk.loading ? 'default' : 'pointer', fontFamily: 'inherit' }}>{mBusy ? 'Объединяю…' : '✓ Да, объединить'}</button>}
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   )

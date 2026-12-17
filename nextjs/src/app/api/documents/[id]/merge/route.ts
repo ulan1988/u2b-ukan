@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sessionFromRequest } from '@/lib/auth'
-import { mergeCandidates, mergeInvoices, mergedList, unmergeInvoice } from '@/services/document.service'
+import { mergeCandidates, mergeInvoices, mergePlan, mergedList, unmergeInvoice } from '@/services/document.service'
 import { mergeDocsSchema } from '@/dto/document.dto'
 import { pushSignal } from '@/lib/pusherServer'
 
@@ -16,12 +16,16 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   return NextResponse.json({ candidates, merged })
 }
 
-// POST — объединить выбранные приходные В ЭТУ (строки, склад, связки, оплаты).
+// POST — объединить выбранные накладные В ЭТУ (строки, склад, связки, оплаты). ?dry=1 — только рассказать, что произойдёт.
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const s = await sessionFromRequest(req)
   if (!s || !STAFF.includes(s.role)) return NextResponse.json({ error: 'Нет прав' }, { status: 403 })
   const p = mergeDocsSchema.safeParse(await req.json())
   if (!p.success) return NextResponse.json({ error: p.error.issues[0]?.message || 'Неверные данные' }, { status: 400 })
+  if (req.nextUrl.searchParams.get('dry') === '1') {
+    const plan = await mergePlan(params.id, p.data.ids)
+    return NextResponse.json(plan, { status: plan.ok ? 200 : 400 })
+  }
   const res = await mergeInvoices(params.id, p.data.ids, s as any)
   await pushSignal()
   return NextResponse.json(res, { status: res.ok ? 200 : 400 })

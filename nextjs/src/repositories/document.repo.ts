@@ -484,12 +484,38 @@ export async function purgeDocument(docId: string): Promise<string[]> {
 // ── ОБЪЕДИНЕНИЕ ПРИХОДНЫХ (правило 21.11.2026) ────────────────────────────────
 // Поставщик привёз всё ОДНОЙ накладной, а у нас приходов несколько (их завели по разным
 // карточкам). Кандидаты — проведённые приходные ТОГО ЖЕ поставщика в этой орг.
-export const mergeCandidates = (orgId: string, docId: string, contragentId: string) =>
+export const mergeCandidates = (orgId: string, docId: string, contragentId: string, type: string = 'purchase') =>
   db.select({ id: documents.id, number: documents.number, date: documents.date, total: documents.total, inNumber: documents.inNumber, reviewed: documents.reviewed })
     .from(documents)
-    .where(and(eq(documents.orgId, orgId), eq(documents.type, 'purchase'), eq(documents.contragentId, contragentId),
+    .where(and(eq(documents.orgId, orgId), eq(documents.type, type), eq(documents.contragentId, contragentId),
       ne(documents.id, docId), ne(documents.status, 'cancelled')))
     .orderBy(desc(documents.date), documents.number).limit(200)
+
+// Зеркала накладной в книге другой орг (parent_doc_id): при объединении матерей они объединяются тоже.
+export async function mirrorKids(docId: string) {
+  return await sqlClient`select d.id::text id, d.number, d.type, d.org_id::text "orgId", d.contragent_id::text "contragentId",
+      coalesce(g.name, '') "orgName"
+    from documents d left join organizations g on g.id = d.org_id
+    where d.parent_doc_id = ${docId} and d.status <> 'cancelled' order by d.created_at` as unknown as Array<{ id: string; number: string; type: string; orgId: string; contragentId: string; orgName: string }>
+}
+
+// Накладные карточки, связанные объединением: её накладная влита в другую или в её накладную влиты другие.
+// Возвращает номера объединённых накладных (пусто — объединений нет).
+export async function mergeTiesOfCard(cardId: string) {
+  const r = await sqlClient`
+    select t.number from documents s join documents t on t.id = s.merged_into where s.source_order_id = ${cardId}
+    union
+    select t.number from documents t where t.source_order_id = ${cardId} and t.status <> 'cancelled'
+      and exists (select 1 from documents s where s.merged_into = t.id)` as unknown as Array<{ number: string }>
+  return r.map(x => String(x.number))
+}
+
+// Накладная — чек кассы? (карточка-основание заведена кассой: source='cashier')
+export async function isCashierDoc(docId: string) {
+  const r = await sqlClient`select 1 from documents d join orders o on o.id = d.source_order_id
+    where d.id = ${docId} and o.source = 'cashier' limit 1` as unknown as any[]
+  return r.length > 0
+}
 
 // Перелить одну приходную в другую. Переезжают СТРОКИ (в свой блок = номер исходной),
 // движения склада (днём приёмника), FIFO-связки, оплаты, привязки листа «Деньги»,
@@ -497,17 +523,21 @@ export const mergeCandidates = (orgId: string, docId: string, contragentId: stri
 // в базе отменённым с пометкой — иначе теряется след и повисает его карточка-основание.
 // ВСЁ ПЕРЕЕХАВШЕЕ ЗАПИСЫВАЕТСЯ В ЖУРНАЛ ('mergeLog') — по нему работает «Разъединить».
 export async function mergeDocInto(targetId: string, srcId: string, targetNumber: string, targetDate: string, block: string, sortShift: number) {
-  const q = async (text: any) => (await text) as unknown as Array<any>
-  const [src] = await q(sqlClient`select number, status, total::float t, comment, in_number from documents where id = ${srcId}`)
-  const lines = await q(sqlClient`select id::text, coalesce(block,'') b, sort_order so from document_lines where document_id = ${srcId}`)
-  const moves = await q(sqlClient`select id::text from stock_movements where document_id = ${srcId}`)
-  const linkP = await q(sqlClient`select id::text from doc_links where purchase_doc_id = ${srcId}`)
-  const linkS = await q(sqlClient`select id::text from doc_links where sale_doc_id = ${srcId}`)
-  const pays = await q(sqlClient`select id::text from payments where document_id = ${srcId}`)
-  const alloc = await q(sqlClient`select id::text from fin_row_alloc where doc_id = ${srcId}`)
-  const kidsP = await q(sqlClient`select id::text from documents where parent_doc_id = ${srcId}`)
-  const kidsO = await q(sqlClient`select id::text from documents where origin_doc_id = ${srcId}`)
-  const cards = await q(sqlClient`select id from orders where linked_doc_id = ${srcId}`)
+  // Читаем одним пакетом, пишем ОДНОЙ транзакцией: либо накладная влилась целиком, либо не изменилось ничего
+  // (раньше два десятка запросов шли по очереди ~10 секунд, и сбой посередине оставил бы накладную разорванной).
+  const [[src], lines, moves, linkP, linkS, pays, alloc, kidsP, kidsO, cards, [d]] = await sqlClient.transaction([
+    sqlClient`select number, status, total::float t, comment, in_number from documents where id = ${srcId}`,
+    sqlClient`select id::text, coalesce(block,'') b, sort_order so from document_lines where document_id = ${srcId}`,
+    sqlClient`select id::text from stock_movements where document_id = ${srcId}`,
+    sqlClient`select id::text from doc_links where purchase_doc_id = ${srcId}`,
+    sqlClient`select id::text from doc_links where sale_doc_id = ${srcId}`,
+    sqlClient`select id::text from payments where document_id = ${srcId}`,
+    sqlClient`select id::text from fin_row_alloc where doc_id = ${srcId}`,
+    sqlClient`select id::text from documents where parent_doc_id = ${srcId}`,
+    sqlClient`select id::text from documents where origin_doc_id = ${srcId}`,
+    sqlClient`select id from orders where linked_doc_id = ${srcId}`,
+    sqlClient`select date::text dt from documents where id = ${srcId}`,
+  ]) as unknown as Array<Array<any>>
   const log = {
     src: srcId, number: src?.number || '', status: src?.status || 'posted', total: src?.t || 0,
     comment: src?.comment || null, inNumber: src?.in_number || null, date: null as any,
@@ -516,26 +546,27 @@ export async function mergeDocInto(targetId: string, srcId: string, targetNumber
     pays: pays.map(x => x.id), alloc: alloc.map(x => x.id),
     kidsP: kidsP.map(x => x.id), kidsO: kidsO.map(x => x.id), cards: cards.map((x: any) => x.id),
   }
-  const [d] = await q(sqlClient`select date::text dt from documents where id = ${srcId}`)
   log.date = d?.dt || null
 
-  await sqlClient`update document_lines set document_id = ${targetId},
-      block = case when coalesce(block, '') = '' then ${block} else block end,
-      sort_order = sort_order + ${sortShift}
-    where document_id = ${srcId}`
-  await sqlClient`update stock_movements set document_id = ${targetId}, date = ${targetDate} where document_id = ${srcId}`
-  await sqlClient`update doc_links set purchase_doc_id = ${targetId} where purchase_doc_id = ${srcId}`
-  await sqlClient`update doc_links set sale_doc_id = ${targetId} where sale_doc_id = ${srcId}`
-  await sqlClient`update payments set document_id = ${targetId} where document_id = ${srcId}`
-  await sqlClient`update fin_row_alloc set doc_id = ${targetId} where doc_id = ${srcId}`
-  await sqlClient`update documents set parent_doc_id = ${targetId} where parent_doc_id = ${srcId}`
-  await sqlClient`update documents set origin_doc_id = ${targetId} where origin_doc_id = ${srcId}`
-  await sqlClient`update orders set linked_doc_id = ${targetId} where linked_doc_id = ${srcId}`
-  await sqlClient`update documents set status = 'cancelled', total = '0', merged_into = ${targetId},
-      comment = trim(both ' ' from coalesce(comment, '') || ' · ОБЪЕДИНЕНА В ' || ${targetNumber})
-    where id = ${srcId}`
-  await sqlClient`insert into document_history (id, document_id, action, detail, user_name)
-    values (gen_random_uuid(), ${srcId}, 'mergeLog', ${JSON.stringify(log)}, 'Система')`
+  await sqlClient.transaction([
+    sqlClient`update document_lines set document_id = ${targetId},
+        block = case when coalesce(block, '') = '' then ${block} else block end,
+        sort_order = sort_order + ${sortShift}
+      where document_id = ${srcId}`,
+    sqlClient`update stock_movements set document_id = ${targetId}, date = ${targetDate} where document_id = ${srcId}`,
+    sqlClient`update doc_links set purchase_doc_id = ${targetId} where purchase_doc_id = ${srcId}`,
+    sqlClient`update doc_links set sale_doc_id = ${targetId} where sale_doc_id = ${srcId}`,
+    sqlClient`update payments set document_id = ${targetId} where document_id = ${srcId}`,
+    sqlClient`update fin_row_alloc set doc_id = ${targetId} where doc_id = ${srcId}`,
+    sqlClient`update documents set parent_doc_id = ${targetId} where parent_doc_id = ${srcId}`,
+    sqlClient`update documents set origin_doc_id = ${targetId} where origin_doc_id = ${srcId}`,
+    sqlClient`update orders set linked_doc_id = ${targetId} where linked_doc_id = ${srcId}`,
+    sqlClient`update documents set status = 'cancelled', total = '0', merged_into = ${targetId},
+        comment = trim(both ' ' from coalesce(comment, '') || ' · ОБЪЕДИНЕНА В ' || ${targetNumber})
+      where id = ${srcId}`,
+    sqlClient`insert into document_history (id, document_id, action, detail, user_name)
+      values (gen_random_uuid(), ${srcId}, 'mergeLog', ${JSON.stringify(log)}, 'Система')`,
+  ])
   return log
 }
 
@@ -546,21 +577,24 @@ export const mergedSources = (targetId: string) =>
 
 // Вернуть всё на место по записи журнала: строки, склад (своим днём), связки, оплаты, дети.
 export async function unmergeDocFromLog(targetId: string, srcId: string, log: any) {
+  // Одной транзакцией — как и само объединение.
+  const ops: any[] = []
   for (const l of (log.lines || [])) {
-    await sqlClient`update document_lines set document_id = ${srcId}, block = ${l.b || ''}, sort_order = ${l.so || 0}
-      where id = ${l.id}`
+    ops.push(sqlClient`update document_lines set document_id = ${srcId}, block = ${l.b || ''}, sort_order = ${l.so || 0}
+      where id = ${l.id}`)
   }
-  if ((log.moves || []).length) await sqlClient`update stock_movements set document_id = ${srcId}, date = ${log.date}
-    where id = any(${log.moves})`
-  if ((log.linkP || []).length) await sqlClient`update doc_links set purchase_doc_id = ${srcId} where id = any(${log.linkP})`
-  if ((log.linkS || []).length) await sqlClient`update doc_links set sale_doc_id = ${srcId} where id = any(${log.linkS})`
-  if ((log.pays || []).length) await sqlClient`update payments set document_id = ${srcId} where id = any(${log.pays})`
-  if ((log.alloc || []).length) await sqlClient`update fin_row_alloc set doc_id = ${srcId} where id = any(${log.alloc})`
-  if ((log.kidsP || []).length) await sqlClient`update documents set parent_doc_id = ${srcId} where id = any(${log.kidsP})`
-  if ((log.kidsO || []).length) await sqlClient`update documents set origin_doc_id = ${srcId} where id = any(${log.kidsO})`
-  if ((log.cards || []).length) await sqlClient`update orders set linked_doc_id = ${srcId} where id = any(${log.cards})`
-  await sqlClient`update documents set status = ${log.status || 'posted'}, total = ${String(log.total || 0)},
-      comment = ${log.comment}, merged_into = null where id = ${srcId}`
+  if ((log.moves || []).length) ops.push(sqlClient`update stock_movements set document_id = ${srcId}, date = ${log.date}
+    where id = any(${log.moves})`)
+  if ((log.linkP || []).length) ops.push(sqlClient`update doc_links set purchase_doc_id = ${srcId} where id = any(${log.linkP})`)
+  if ((log.linkS || []).length) ops.push(sqlClient`update doc_links set sale_doc_id = ${srcId} where id = any(${log.linkS})`)
+  if ((log.pays || []).length) ops.push(sqlClient`update payments set document_id = ${srcId} where id = any(${log.pays})`)
+  if ((log.alloc || []).length) ops.push(sqlClient`update fin_row_alloc set doc_id = ${srcId} where id = any(${log.alloc})`)
+  if ((log.kidsP || []).length) ops.push(sqlClient`update documents set parent_doc_id = ${srcId} where id = any(${log.kidsP})`)
+  if ((log.kidsO || []).length) ops.push(sqlClient`update documents set origin_doc_id = ${srcId} where id = any(${log.kidsO})`)
+  if ((log.cards || []).length) ops.push(sqlClient`update orders set linked_doc_id = ${srcId} where id = any(${log.cards})`)
+  ops.push(sqlClient`update documents set status = ${log.status || 'posted'}, total = ${String(log.total || 0)},
+      comment = ${log.comment}, merged_into = null where id = ${srcId}`)
+  await sqlClient.transaction(ops)
 }
 
 // Запись журнала объединения (последняя) — по ней разъединяем.

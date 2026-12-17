@@ -1454,6 +1454,9 @@ export async function stepBack(cardId: string, actor?: Session | null): Promise<
   const positions = await repo.positionsByCard(cardId)
   const docRepo = await import('../repositories/document.repo')
   const own = await docRepo.postedBySourceOrder(cardId)
+  // Накладная карточки объединена с другой (17.12.2026): в ней товар нескольких карточек — шаг назад сторнировал бы чужое.
+  const tied = await docRepo.mergeTiesOfCard(cardId)
+  if (tied.length) return { ok: false as const, error: `Накладная этой карточки объединена: ${tied.join(', ')}. Сначала разъедините её (открыть накладную → «🔗 Объединить» → «✂ Разъединить»), потом возвращайте карточку` }
   const posted = !!o.linkedDocId || own.length > 0 || (!!(o as any).posted1c && o.status === 'Проведён')
   const delivered = positions.some((p: any) => p.status === 'Доставлено')
   // Дочь прямого заказа (ПРД) — её рождает приход матери.

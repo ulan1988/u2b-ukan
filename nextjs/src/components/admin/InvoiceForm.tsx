@@ -483,7 +483,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     const warn = ['Разъединить ' + m.number + '?', '',
       'Её строки, движения склада (своим днём), себестоимость и оплаты вернутся в неё,',
       'из номера этой накладной уйдёт хвост, сумма уменьшится.',
-      'Расходные не трогаем.'].join(String.fromCharCode(10))
+      o.type === 'sale' ? 'У филиала-покупателя его приходные тоже разъединятся.' : 'Расходные не трогаем.'].join(String.fromCharCode(10))
     if (!confirm(warn)) return
     setBusy(true)
     const r: any = await unmergeDoc(id as string, m.id)
@@ -491,7 +491,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     if (r?.ok === false) { setFlash('⚠ ' + (r.error || 'Не удалось')); return }
     setMerging(false)
     await reload(); onSaved?.()
-    setFlash('✂ Разъединено: ' + (r.number || m.number))
+    setFlash('✂ Разъединено: ' + (r.data?.number || m.number))
   }
   async function doMerge() {
     const picked = cands.filter((c: any) => mPick[c.id])
@@ -501,7 +501,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
       'Объединить в ' + (o.number || '') + ':', '',
       ...picked.map((c: any) => '• ' + c.number + ' — ' + m2(Number(c.total) || 0) + ' ₸'), '',
       'Строки, склад, себестоимость и оплаты переедут сюда, сумма сложится.',
-      'Расходные НЕ трогаем — долги заказчиков останутся как есть.',
+      o.type === 'sale' ? 'Долг покупателя в сумме не меняется; у филиала-покупателя его приходные тоже объединятся.' : 'Расходные НЕ трогаем — долги заказчиков останутся как есть.',
       diffDay.length ? '⚠ разные дни: движения встанут днём ' + fmtDate(o.date) : '',
     ].filter(Boolean).join(String.fromCharCode(10))
     if (!confirm(warn)) return
@@ -511,7 +511,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     if (r?.ok === false) { setFlash('⚠ ' + (r.error || 'Не удалось')); return }
     setMerging(false)
     await reload(); onSaved?.()
-    setFlash('✓ Объединено: ' + (r.numbers || []).join(', '))
+    setFlash('✓ Объединено: ' + (r.data?.numbers || []).join(', '))
   }
   async function purgeDoc() {
     const n = o?.number || ''
@@ -962,8 +962,8 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 style={{ marginRight: 'auto', padding: '7px 12px', borderRadius: 8, border: '1.5px solid #ecd9d6', background: '#fff', color: '#b3261e', cursor: busy ? 'not-allowed' : 'pointer', fontWeight: 600, fontSize: 12.5, fontFamily: 'inherit' }}>🗑 Отменить и удалить</button>}
               {flash && <span style={{ fontSize: 13, color: flash.startsWith('⚠') ? '#b03020' : '#2e8a5e' }}>{flash}</span>}
               {!creating && o.status !== 'cancelled' && (o.type === 'purchase' || o.type === 'sale') && <button onClick={() => setReturning(true)} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6c4bf', background: '#fff', color: '#b4574c', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>↩ Вернуть</button>}
-              {!creating && o.type === 'purchase' && o.status !== 'cancelled' && (
-                <button onClick={openMerge} title="Поставщик привёз одной накладной: слить сюда другие приходные этого поставщика"
+              {!creating && (o.type === 'purchase' || o.type === 'sale') && o.status !== 'cancelled' && (
+                <button onClick={openMerge} title={o.type === 'sale' ? 'Слить сюда другие расходные этого покупателя' : 'Поставщик привёз одной накладной: слить сюда другие приходные этого поставщика'}
                   style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #cfc3ea', background: '#fff', color: '#5b3fa8', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>🔗 Объединить</button>
               )}
               <button onClick={askClose} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14, fontFamily: 'inherit' }}>Закрыть</button>
@@ -1094,7 +1094,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
             <div style={{ padding: '16px 20px', borderBottom: '1px solid #f1efec' }}>
               <div style={{ fontWeight: 800, fontSize: 16 }}>🔗 Объединить накладные в {o.number}</div>
               <div style={{ fontSize: 12.5, color: COLORS.textMuted, marginTop: 4, lineHeight: 1.5 }}>
-                Приходные поставщика «{data?.contragent?.name || '—'}». Строки, склад, себестоимость и оплаты переедут сюда; расходные не трогаем.
+                {o.type === 'sale' ? 'Расходные покупателя' : 'Приходные поставщика'} «{data?.contragent?.name || '—'}». Строки, склад, себестоимость и оплаты переедут сюда{o.type === 'sale' ? '; у филиала-покупателя его приходные объединятся тоже' : '; расходные не трогаем'}.
               </div>
               <input style={{ ...inp, marginTop: 10 }} placeholder="🔎 номер, дата (23.11), сумма…" value={mQ} onChange={e => setMQ(e.target.value)} />
             </div>
