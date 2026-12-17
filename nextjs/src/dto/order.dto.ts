@@ -1,4 +1,7 @@
 import { z } from 'zod'
+
+// 📅 Перенос дня проведённой карточки с доски логиста: { date: 'ГГГГ-ММ-ДД', dry? — только показать домино }.
+export const moveDaySchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Выберите день'), dry: z.boolean().optional() })
 import { izdelieRefine } from '../lib/izdelieRule'
 
 export const orderPositionInput = z.object({

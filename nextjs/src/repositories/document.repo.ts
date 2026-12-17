@@ -377,6 +377,21 @@ export async function chainRecipient(docId: string): Promise<string> {
 }
 
 // Проведённые документы карточки-основания (защита от удаления карточки с накладными).
+// Живые накладные карточек с их днём — для переноса дня карточки (cardDay.service).
+export async function docsOfCards(cardIds: string[]) {
+  if (!cardIds.length) return [] as Array<{ id: string; number: string; type: string; day: string; card: string | null }>
+  return await sqlClient`
+    select d.id::text id, d.number, d.type, to_char(d.date, 'YYYY-MM-DD') "day", d.source_order_id card
+    from documents d where d.status <> 'cancelled' and d.source_order_id = any(${cardIds as any})
+    order by d.created_at` as unknown as Array<{ id: string; number: string; type: string; day: string; card: string | null }>
+}
+export async function docsBrief(ids: string[]) {
+  if (!ids.length) return [] as Array<{ id: string; number: string; type: string; day: string; card: string | null }>
+  return await sqlClient`
+    select d.id::text id, d.number, d.type, to_char(d.date, 'YYYY-MM-DD') "day", d.source_order_id card
+    from documents d where d.status <> 'cancelled' and d.id = any(${ids as any}::uuid[])` as unknown as Array<{ id: string; number: string; type: string; day: string; card: string | null }>
+}
+
 export const postedBySourceOrder = (cardId: string) =>
   db.select({ id: documents.id, number: documents.number }).from(documents)
     .where(and(eq(documents.sourceOrderId, cardId), ne(documents.status, 'cancelled')))

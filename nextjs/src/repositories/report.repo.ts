@@ -1,7 +1,7 @@
 // Суточные отчёты логиста (смены). Только запросы Drizzle.
 import { db } from '../lib/db'
 import { dailyReports, dailyReportRows, users } from '../db/schema'
-import { and, eq, desc, lt, ne, inArray, sql } from 'drizzle-orm'
+import { and, or, eq, desc, lt, ne, inArray, sql } from 'drizzle-orm'
 
 // Открытая (несданная) смена логиста за день = status 'draft'.
 export const draftForDay = (orgId: string, logistId: string, date: string) =>
@@ -31,6 +31,12 @@ export const releaseDraftOutByPos = (posIds: string[]) => posIds.length
   ? db.update(dailyReportRows).set({ outPosId: null, qtyOut: '0' }).where(and(inArray(dailyReportRows.outPosId, posIds),
       inArray(dailyReportRows.reportId, db.select({ id: dailyReports.id }).from(dailyReports).where(eq(dailyReports.status, 'draft')))))
   : Promise.resolve()
+// Строки смен по позициям (свои и «отдал» в общей строке сделки) вместе со сменой — для переноса дня карточки.
+export const rowsWithReportByPos = (posIds: string[]) => posIds.length
+  ? db.select({ row: dailyReportRows, rep: dailyReports }).from(dailyReportRows)
+      .innerJoin(dailyReports, eq(dailyReports.id, dailyReportRows.reportId))
+      .where(or(inArray(dailyReportRows.posId, posIds), inArray(dailyReportRows.outPosId, posIds)))
+  : Promise.resolve([] as any[])
 export const updateRow = (id: string, patch: Partial<typeof dailyReportRows.$inferInsert>) =>
   db.update(dailyReportRows).set(patch).where(eq(dailyReportRows.id, id)).returning()
 

@@ -8,7 +8,7 @@
 // по своим колонкам («Закуплено» / «Продано · Доставлено»); колонка Нипы свёрнута.
 import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { logistBoardData, logistBoardAll, logistAccounting, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, splitRest } from '@/lib/api/orders'
+import { logistBoardData, logistBoardAll, logistAccounting, setPosStatus, updatePosition, deletePosition, addPosition, orderAction, splitRest, moveCardDay } from '@/lib/api/orders'
 import { fetchRefs } from '@/lib/api/refs'
 import { listUsers } from '@/lib/api/auth'
 import { matchWords } from '@/lib/search'
@@ -161,9 +161,8 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const ymdOff = (off: number) => new Date(Date.now() + 5 * 3600e3 - off * 86400e3).toISOString().slice(0, 10)
   const [accDay, setAccDay] = useState(todayYmd())
   const [acc, setAcc] = useState<Card[]>([])
-  useLiveData(() => {
-    ;(async () => { const r: any = await logistAccounting(accDay, admin ? { all: true, orgId: adminOrgId } : { uid }); setAcc(Array.isArray(r?.cards) ? r.cards : []) })()
-  }, [user.id, viewAs, adminOrgId, accDay])
+  const loadAcc = async () => { const r: any = await logistAccounting(accDay, admin ? { all: true, orgId: adminOrgId } : { uid }); setAcc(Array.isArray(r?.cards) ? r.cards : []) }
+  useLiveData(() => { loadAcc() }, [user.id, viewAs, adminOrgId, accDay])
   const colsAll = useMemo(() => [...cols, { id: 'acc', name: 'К учёту', stage: true } as Col], [cols])
 
   const shown = useMemo(() => [...cards, ...acc].filter(c => (c.col === 'acc' || !admin || !day || String(c.time || '').startsWith(day)) && (!find.trim() ||
@@ -260,6 +259,24 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
       // заявка под закупом автозакупа: назад едет её ЗАКУП, сама заявка остаётся и снова ждёт прихода
       : { label: '↩ назад', ask: 'Вернуть закуп под заявку ' + c.code + ' назад к поставщику?\n\nПриход по её закупу будет сторнирован: товар уйдёт со склада, долг поставщику снимется, закуп снова встанет в колонку поставщика.\n\nЗаявка «' + c.client + '» уйдёт с доски и будет ждать прихода в Приёмке. Другие непроданные заявки этого же закупа — тоже.' }
     return null
+  }
+  // 📅 ДЕНЬ КАРТОЧКИ (слово владельца 17.12.2026: «какой день вставлю, такой день встанет в документ и в отчёт»).
+  // Только админская доска в «Режиме логиста», у проведённых карточек («Продано / Доставлено» и «К учёту»).
+  // Сначала сервер считает домино (ничего не меняя), его показываем в контрольном вопросе, потом переносим.
+  const dmyOf = (v: string) => v.slice(8, 10) + '.' + v.slice(5, 7) + '.' + v.slice(0, 4)
+  const dayOfCard = (c: Card) => (c.col === 'acc' ? accDay : todayYmd())
+  async function askDay(c: Card, d: string) {
+    if (!d || busy || d === dayOfCard(c)) return
+    const p = await moveCardDay(c.code, d, true)
+    if (!p.ok) { say('⚠ ' + (p.error || 'день не перенести')); return }
+    openAsk({ title: 'Перенести на ' + dmyOf(d), code: c.code, client: c.client, items: [],
+      notes: [...p.lines, 'Склад и долги встанут этим днём — у нас и у филиала, если накладная зеркалится. Оплаты остаются своим днём, номера накладных не меняются.'],
+      yes: '✓ Да, перенести', run: async () => {
+        setBusy(true); busyRef.current = true
+        try { const r = await moveCardDay(c.code, d); await Promise.all([reload(), loadAcc()]); say(r.ok ? '✓ день карточки — ' + dmyOf(d) : '⚠ ' + (r.error || 'день не перенесён')) }
+        catch (e: any) { say('⚠ день не перенесён'); console.error('moveDay', e) }
+        finally { setBusy(false); busyRef.current = false }
+      } })
   }
   async function goBack(c: Card, sure = false) {
     const b = backStep(c); if (!b || busy) return
@@ -498,6 +515,12 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                             </div>
                           )}
 
+                          {admin && !ro && (c.col === 'acc' || c.col === 'deliv') && (
+                            <label className="dayrow" title="Перенести накладные карточки, склад и строки смены логиста на другой день">
+                              📅 день карточки
+                              <input type="date" value={dayOfCard(c)} max={todayYmd()} disabled={busy} onChange={e => askDay(c, e.target.value)} />
+                            </label>
+                          )}
                           <div className="foot">
                             {backStep(c) && <button className="act back" disabled={busy} title="Отыграть последний шаг — если кнопку нажали по ошибке" onClick={() => goBack(c)}>{backStep(c)!.label}</button>}
                             <span className="t">Позиций <b>{c.items.length}</b>{holdN(c) > 0 && <> · <b style={{ color: 'var(--hold)' }}>отложено {holdN(c)}</b></>}{doneN(c) > 0 && <> · проведено {doneN(c)}</>}
@@ -641,6 +664,8 @@ const CSS = `
 .lb .qtxt{min-width:44px;text-align:right;font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
 .lb .qty{width:54px;text-align:right;border:1px solid var(--line);background:var(--surface2);border-radius:6px;padding:3px 5px;font-size:13px;font-weight:700;font-family:inherit;color:var(--text)}
 .lb .x{border:none;background:none;color:var(--faint);padding:0 2px;cursor:pointer;font-size:12px}
+.lb .dayrow{display:flex;align-items:center;gap:7px;margin-top:8px;padding:6px 8px;border:1px dashed #cfd4da;border-radius:8px;font-size:12px;font-weight:700;color:var(--muted)}
+.lb .dayrow input{flex:1;min-width:120px;border:1px solid #d8dbe0;border-radius:6px;padding:5px 6px;font-size:12.5px;font-family:inherit;background:#fff;color:var(--text)}
 .lb .foot{display:flex;align-items:center;gap:6px;margin-top:7px;flex-wrap:wrap}
 .lb .foot .t{font-size:11.5px;color:var(--muted);margin-right:auto}
 .lb .act{border:1px solid var(--line);background:var(--surface2);border-radius:6px;padding:4px 8px;font-size:11.5px;font-weight:600;cursor:pointer;font-family:inherit;color:var(--text)}

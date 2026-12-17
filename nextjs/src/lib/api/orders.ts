@@ -26,6 +26,12 @@ export async function splitCard(cardId: string, posIds: string[]) {
 }
 // ⏸ Отложено (доска логиста): отмеченные позиции → карточка-продолжение, остаются в колонке.
 // Кусок карточки едет сам: keepIds остаются, всё остальное незакрытое уходит в карточку-продолжение.
+// 📅 День проведённой карточки (доска логиста, админ): dry — только домино, без изменений.
+export async function moveCardDay(cardId: string, date: string, dry = false) {
+  const r = await post(`/api/orders/${encodeURIComponent(cardId)}/day`, { date, dry })
+  return { ok: r.ok, error: r.error as string | undefined, lines: (r.data?.lines || []) as string[], was: (r.data?.was || []) as string[],
+    moved: (r.data?.moved || []) as string[], rows: Number(r.data?.rows || 0), frozen: Number(r.data?.frozen || 0) }
+}
 export async function splitRest(cardId: string, keepIds: string[]) {
   const r = await post(`/api/orders/${encodeURIComponent(cardId)}/defer`, { keepIds })
   return { ok: r.ok, error: r.error as string | undefined, id: r.data?.id as string | undefined, moved: Number(r.data?.moved || 0) }
