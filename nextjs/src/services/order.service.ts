@@ -45,13 +45,16 @@ export async function addDeliveryToShift(orgId: string, pos: any, order: any, da
   if (order.kind === 'purchase') {
     // Кому: заказчик самой карточки (прямой заказ) → заказчики связанных заявок по этому товару →
     // склад назначения (закуп в запас: заказчика нет вовсе, товар остаётся у нас).
-    const rec = client ? [client] : Array.from(new Set((await repo.recipientsByPurchases([order.id]))
+    // ПОЛУЧАТЕЛЬ В СТРОКЕ ЗАКУПА (17.12.2026): он и есть «кому», и товар уходит ему этой же проводкой
+    // (shipPurchaseRecipients) — «отдал» ставим сразу. Раньше строка смены писала «кому: Центр-Склад».
+    const rowRcp = !client && pos.recipientId ? String(cagName[pos.recipientId] || '').trim() : ''
+    const rec = client ? [client] : rowRcp ? [rowRcp] : Array.from(new Set((await repo.recipientsByPurchases([order.id]))
       .filter(r => !shiftKey((r as any).product) || shiftKey((r as any).product) === shiftKey(name))
       .map(r => String((r as any).name || '').trim()).filter(Boolean)))
     const [wh] = !rec.length && order.toWarehouseId ? await repo.warehouseNames([order.toWarehouseId]) : []
     const take = { posId: pos.id, name, fromWho: supplier || order.fromName || '', qtyIn: String(pos.qty), commentIn: '' }
-    // Заказчик есть → «отдал» ещё 0: его проставит доставка продажи. Закуп в запас → отдал на склад сразу.
-    const give = { toWho: rec.join(', ') || (wh as any)?.name || 'Центр-Склад', qtyOut: rec.length ? '0' : String(pos.qty) }
+    // Заказчик есть → «отдал» ещё 0: его проставит доставка продажи. Закуп в запас или получатель в строке → отдал сразу.
+    const give = { toWho: rec.join(', ') || (wh as any)?.name || 'Центр-Склад', qtyOut: rec.length && !rowRcp ? '0' : String(pos.qty) }
     if (!own) await reportRepo.addRow({ ...take, ...give, commentOut: '', invoiceNum: '', reportId: draft.id })
     // продажа уже отметила «отдал» в этой строке — её «кому» и количество не затираем
     else await reportRepo.updateRow(own.id, own.outPosId ? take : { ...take, ...give })
@@ -1557,11 +1560,13 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
 
   const supIds = Array.from(new Set(cards.flatMap((c: any) => c.positions.map((p: any) => p.supplierId)).filter(Boolean))) as string[]
   const cIds = Array.from(new Set(cards.map((c: any) => c.contactId).filter(Boolean))) as string[]
+  // Получатели, вписанные в СТРОКАХ закупа (колонка «Получатель» формы закупа) — их имена тоже нужны доске.
+  const rIds = Array.from(new Set(cards.flatMap((c: any) => c.positions.map((p: any) => p.recipientId)).filter(Boolean))) as string[]
   const saleIds = cards.filter((c: any) => c.kind === 'sale').map((c: any) => c.id)
   const purchaseIds = cards.filter((c: any) => c.kind === 'purchase').map((c: any) => c.id)
   const procRepo = await import('../repositories/procurement.repo')
   const [names, creators, waitPos, byPurchase, rcpRows] = await Promise.all([
-    refsRepo.contragentNamesByIds(Array.from(new Set([...supIds, ...cIds]))),
+    refsRepo.contragentNamesByIds(Array.from(new Set([...supIds, ...cIds, ...rIds]))),
     repo.cardCreators(cards.map((c: any) => c.id)),
     saleIds.length ? procRepo.positionsWaitingProcure(saleIds) : Promise.resolve(new Set<string>()),
     purchaseIds.length ? procRepo.clientsByPurchase(purchaseIds) : Promise.resolve(new Map<string, string[]>()),
@@ -1573,7 +1578,15 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   // заказчики ИМЕННО его позиций (связь закуп → заявка по товару), а в строке — чей это товар.
   const rcpByPos = new Map<string, string[]>()
   for (const r of rcpRows as any[]) { if (!r.name) continue; const k = `${r.cardId}::${String(r.product || '').trim().toLowerCase()}`; const a = rcpByPos.get(k) || []; if (!a.includes(r.name)) a.push(r.name); rcpByPos.set(k, a) }
-  const rcpOf = (o: any, p: any): string[] => (o.kind === 'purchase' && !o.contactId ? rcpByPos.get(`${o.id}::${(p.name1c || p.oral || '').trim().toLowerCase()}`) || [] : [])
+  // ПОЛУЧАТЕЛЬ ИЗ СТРОКИ ЗАКУПА — ГЛАВНЕЕ (слово владельца 17.12.2026: «там должно быть „от Базар Нипа“, он заказчик,
+  // а не Центр-Склад»). Закуп из формы «Создать закуп» несёт в шапке «Центр-Склад», а кому товар — стоит в строке
+  // (order_positions.recipient_id). Доска строку не читала и писала «от Центр-Склад» (ЗП-0126-171226), хотя в карточках
+  // админки тот же закуп подписан получателем (withPositions.posRecipient). Порядок один: строка → заявки → шапка.
+  const rcpOf = (o: any, p: any): string[] => {
+    if (o.kind !== 'purchase' || o.contactId) return []
+    const own = p.recipientId ? String((names as any)[p.recipientId as string] || '').trim() : ''
+    return own ? [own] : rcpByPos.get(`${o.id}::${(p.name1c || p.oral || '').trim().toLowerCase()}`) || []
+  }
   const supName = (id: any) => (id ? names[id as string] || '' : '')
   const key = (cardId: string, p: any) => `${cardId}::${(p.name1c || p.oral || '').trim().toLowerCase()}`
 
