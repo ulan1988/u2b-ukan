@@ -31,6 +31,13 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
   await ensureProductIdsByName(positions, o.orgId)   // позиции без productId: подхватываем по имени, а собранный в каталоге вариант заводим карточкой (иначе строка выпадала из накладной и склад не двигался)
   const withProd = positions.filter(p => p.productId)
   if (!withProd.length) return { ok: false as const, error: 'Нет позиций с товаром из справочника' }
+  // Строка без товара в накладную не идёт — раньше это было молча. Пишем в журнал карточки, какие именно
+  // (чек кассы не трогаем: там строка «товар соседа» идёт мимо склада намеренно).
+  const dropped = positions.filter(p => !p.productId && Number(p.qty) > 0)
+  if (dropped.length && (o as any).source !== 'cashier') {
+    await orderRepo.insertHistory({ cardId, action: 'chainFail', userName: actor?.name || 'Система',
+      detail: `⚠ В накладную НЕ попали (нет в номенклатуре): ${dropped.map(p => `«${p.name1c || p.oral}» ${Number(p.qty)} ${p.unit || 'шт'}`).join(', ')}` })
+  }
 
   const isPurchase = o.kind === 'purchase'
   // Дата документа = рабочая дата (проведение задним числом, если передана), иначе день
@@ -257,11 +264,52 @@ async function ensureProductIdsByName(positions: any[], orgId?: string) {
     const pid = byName.get(String(p.name1c || p.oral).trim().toLowerCase())
     if (pid) { p.productId = pid; try { await orderRepo.updatePosition(p.id, { productId: pid }) } catch {} }
   }
+  // ТЕ ЖЕ СЛОВА В ДРУГОМ ПОРЯДКЕ — ТОТ ЖЕ ТОВАР (17.12.2026, ЗК-260-121226): мастер сменил в карточке цвет, и имя
+  // собралось «Держатель желоба 120х86х295 (3мм) 7024» вместо «Держатель желоба 7024 120х86х295 (3мм)». Точного
+  // совпадения нет, базы-начала нет — строка молча выпала из всех трёх накладных цепочки (заказано 14, ушло 13).
+  const left = need.filter(x => !x.productId)
+  if (left.length) {
+    const byWords = await productsByWords()
+    for (const p of left) {
+      const pid = byWords.get(wordsKey(String(p.name1c || p.oral)))
+      if (pid) { p.productId = pid; try { await orderRepo.updatePosition(p.id, { productId: pid }) } catch {} }
+    }
+  }
   // Остались без товара → вариант, собранный в каталоге. Заводим карточку от базового товара.
   for (const p of need.filter(x => !x.productId)) {
     const id = await ensureVariantProduct(String(p.name1c || p.oral).trim(), orgId, Number(p.costPrice) || 0)
     if (id) { p.productId = id; try { await orderRepo.updatePosition(p.id, { productId: id }) } catch {} }
   }
+}
+
+// Имя как набор слов: регистр и порядок не важны. Товар берём, только если такой набор слов в номенклатуре ОДИН.
+const wordsKey = (s: string) => s.toLowerCase().replace(/ё/g, 'е').split(/\s+/).filter(Boolean).sort().join(' ')
+async function productsByWords() {
+  const { db } = await import('../lib/db')
+  const { products } = await import('../db/schema')
+  const all = await db.select({ id: products.id, name: products.name }).from(products)
+  const m = new Map<string, string>(); const dup = new Set<string>()
+  for (const r of all) { const k = wordsKey(String(r.name || '')); if (!k) continue; if (m.has(k)) dup.add(k); else m.set(k, String(r.id)) }
+  dup.forEach(k => m.delete(k))
+  return m
+}
+
+// ПОЗИЦИИ, КОТОРЫЕ ВЫПАДУТ ИЗ НАКЛАДНОЙ: товара нет в номенклатуре — ни по имени, ни по словам, ни базы-начала
+// (от которой заводится вариант). Только чтение: ничего не заводит и позиции не трогает. Зовёт цепочка «долг к
+// головному» ДО проводки, чтобы отказать с именем позиции, а не провести накладную без неё.
+export async function lostPositions(positions: any[]): Promise<string[]> {
+  const need = positions.filter(p => !p.productId && (p.name1c || p.oral) && Number(p.qty) > 0)
+  if (!need.length) return []
+  const { sqlClient } = await import('../lib/db')
+  const byWords = await productsByWords()
+  const lost: string[] = []
+  for (const p of need) {
+    const nm = String(p.name1c || p.oral).trim()
+    if (byWords.has(wordsKey(nm))) continue
+    const rows = await sqlClient`select 1 from products where length(trim(name)) >= 4 and position(lower(trim(name)) in ${nm.toLowerCase()}) = 1 limit 1` as unknown as any[]
+    if (!rows.length) lost.push(nm)
+  }
+  return lost
 }
 
 // Карточка варианта: имя позиции начинается с имени базового товара («Изделие» → «Изделие 7024

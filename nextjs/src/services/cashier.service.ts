@@ -143,6 +143,11 @@ export async function payCard(cardId: string, p: PayInput, actor?: Session | nul
     const sum = positions.reduce((s: number, x: any) => s + la({ name: x.name1c || x.oral, qty: x.qty, price: x.price, widthCm: x.widthCm }), 0)
     const net = Math.round((sum - Math.max(0, Math.min(Number((order as any).discountSum) || 0, sum))) * 100) / 100
     if (!(net > 0)) return { ok: false as const, error: 'В карточке нет цен (сумма 0 ₸). Впишите цены позиций — без них долг к «Адал Строй 2» не оформится' }
+    // ЗАКАЗАНО 14 — УШЛО 14 (17.12.2026, ЗК-260-121226): позиция, которой нет в номенклатуре, в накладную не идёт.
+    // В цепочке это значит: головной её не получил, заказчику она не выписана. Отказываем с именем ДО проводки.
+    const { lostPositions } = await import('./invoice.service')
+    const lost = await lostPositions(positions)
+    if (lost.length) return { ok: false as const, error: `Нет в номенклатуре: ${lost.map(n => `«${n}»`).join(', ')}. Выберите товар из каталога заново — иначе накладная уйдёт без ${lost.length > 1 ? 'этих позиций' : 'этой позиции'}` }
   }
   // Производственный цикл (только у филиала-производителя): изделия должны быть в базе (товар
   // на складе). Если у позиции нет product_id — вносим в базу (товар + выпуск на склад), затем
