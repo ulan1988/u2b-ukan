@@ -45,16 +45,16 @@ export async function addDeliveryToShift(orgId: string, pos: any, order: any, da
   if (order.kind === 'purchase') {
     // Кому: заказчик самой карточки (прямой заказ) → заказчики связанных заявок по этому товару →
     // склад назначения (закуп в запас: заказчика нет вовсе, товар остаётся у нас).
-    // ПОЛУЧАТЕЛЬ В СТРОКЕ ЗАКУПА (17.12.2026): он и есть «кому», и товар уходит ему этой же проводкой
-    // (shipPurchaseRecipients) — «отдал» ставим сразу. Раньше строка смены писала «кому: Центр-Склад».
+    // ПОЛУЧАТЕЛЬ В СТРОКЕ ЗАКУПА (17.12.2026): он и есть «кому» (раньше строка смены писала «кому: Центр-Склад»).
+    // «Отдал» здесь ещё 0 — его ставит второй шаг, «Продано / Доставлено» (markShipInShift).
     const rowRcp = !client && pos.recipientId ? String(cagName[pos.recipientId] || '').trim() : ''
     const rec = client ? [client] : rowRcp ? [rowRcp] : Array.from(new Set((await repo.recipientsByPurchases([order.id]))
       .filter(r => !shiftKey((r as any).product) || shiftKey((r as any).product) === shiftKey(name))
       .map(r => String((r as any).name || '').trim()).filter(Boolean)))
     const [wh] = !rec.length && order.toWarehouseId ? await repo.warehouseNames([order.toWarehouseId]) : []
     const take = { posId: pos.id, name, fromWho: supplier || order.fromName || '', qtyIn: String(pos.qty), commentIn: '' }
-    // Заказчик есть → «отдал» ещё 0: его проставит доставка продажи. Закуп в запас или получатель в строке → отдал сразу.
-    const give = { toWho: rec.join(', ') || (wh as any)?.name || 'Центр-Склад', qtyOut: rec.length && !rowRcp ? '0' : String(pos.qty) }
+    // Заказчик есть → «отдал» ещё 0: его проставит доставка продажи (или отгрузка получателю). Закуп в запас → отдал на склад сразу.
+    const give = { toWho: rec.join(', ') || (wh as any)?.name || 'Центр-Склад', qtyOut: rec.length ? '0' : String(pos.qty) }
     if (!own) await reportRepo.addRow({ ...take, ...give, commentOut: '', invoiceNum: '', reportId: draft.id })
     // продажа уже отметила «отдал» в этой строке — её «кому» и количество не затираем
     else await reportRepo.updateRow(own.id, own.outPosId ? take : { ...take, ...give })
@@ -263,7 +263,7 @@ export async function createOrder(i: z.infer<typeof createOrderSchema>, actor?: 
         catch (e) { console.error('backdated supply', id, e) }
       }
       // Отгрузку получателям делает сама проводка (invoice.service), повторять не надо.
-      await setPositions(id, undefined, 'Доставлено', actor, wd)
+      await setPositions(id, undefined, 'Доставлено', actor, wd, { shipNow: true })
     } catch (e) { console.error('backdated autopost', id, e) }
   }
   // Новая заявка из кабинета/сайта → уведомить админов.
@@ -275,17 +275,19 @@ export async function createOrder(i: z.infer<typeof createOrderSchema>, actor?: 
   return { id }
 }
 
-// ЗАКУП С ПОЛУЧАТЕЛЯМИ В СТРОКАХ: товар не оседает на складе — тем же днём уходит расходной
-// каждому получателю. Цена — та, что вписана в строке («Продажа ₸»), иначе прайс своей орг по
-// типу цены получателя, иначе цена закупа (чтобы не отгрузить за 0).
-export async function shipPurchaseRecipients(cardId: string, date: string, actor?: Session | null) {
+// ЗАКУП С ПОЛУЧАТЕЛЯМИ В СТРОКАХ: расходная каждому получателю. Цена — та, что вписана в строке («Продажа ₸»),
+// иначе прайс своей орг по типу цены получателя, иначе цена закупа (чтобы не отгрузить за 0).
+// mode: 'transfers' — только перемещения на другой наш склад (шаг «Закуплено»); 'sales' — только расходные
+// получателям (шаг «Продано / Доставлено»); 'all' — всё сразу (карточка задним числом). Возвращает номера расходных.
+export async function shipPurchaseRecipients(cardId: string, date: string, actor?: Session | null, mode: 'all' | 'transfers' | 'sales' = 'all'): Promise<string[]> {
+  const made: string[] = []
   const positions = await repo.positionsByCard(cardId)
   const rows = positions.filter((p: any) => p.recipientId && p.productId)
-  if (!rows.length) return
+  if (!rows.length) return made
   const [o] = await repo.getOrder(cardId)
-  if (!o || o.kind !== 'purchase') return
+  if (!o || o.kind !== 'purchase') return made
   const wh = o.toWarehouseId ? { id: o.toWarehouseId } : await refsRepo.centralWarehouse(o.orgId)
-  if (!wh) return
+  if (!wh) return made
   const docSvc = await import('./document.service')
   const docRepo = await import('../repositories/document.repo')
   const { priceForClient } = await import('../lib/lineAmount')
@@ -304,7 +306,7 @@ export async function shipPurchaseRecipients(cardId: string, date: string, actor
     // Тот же склад — товар уже лежит; другой наш склад — перемещение, не расходная.
     const ownWh = (cag as any)?.warehouseRefId as string | null | undefined
     if (ownWh) {
-      if (String(ownWh) !== String(wh.id)) {
+      if (mode !== 'sales' && String(ownWh) !== String(wh.id)) {
         await docSvc.createTransfer({
           fromWarehouseId: wh.id, toWarehouseId: String(ownWh), date,
           lines: ps.map((p: any) => ({ productId: String(p.productId), qty: Number(p.qty), unit: p.unit || 'шт', price: Number(p.price) || 0 })),
@@ -314,6 +316,7 @@ export async function shipPurchaseRecipients(cardId: string, date: string, actor
       }
       continue
     }
+    if (mode === 'transfers') continue   // расходную получателю выписывает второй шаг — «Продано / Доставлено»
     const pt = (cag as any)?.priceType || 'retail'
     const prods = await refsRepo.productsWithOrgPrices(o.orgId, Array.from(new Set(ps.map((p: any) => String(p.productId)))))
     const byId: Record<string, any> = {}; for (const pr of prods) byId[(pr as any).id] = pr
@@ -331,7 +334,53 @@ export async function shipPurchaseRecipients(cardId: string, date: string, actor
       comment: `Отгрузка получателю по закупу ${cardId}`,
     } as any)
     await repo.insertHistory({ cardId, action: 'shipRecipient', detail: `Отгружено получателю «${(cag as any)?.name || ''}»: ${d?.number || ''}`, userName: actor?.name || 'Система' })
+    if (d?.number) made.push(String(d.number))
+    try { await markShipInShift(o, ps, String((cag as any)?.name || ''), date, String(d?.number || '')) } catch (e) { console.error('shipShift', cardId, e) }
   }
+  return made
+}
+
+// «ОТДАЛ» В СМЕНЕ ЛОГИСТА ПО ОТГРУЗКЕ ПОЛУЧАТЕЛЮ. Одна строка на сделку: закуп поставил «от кого / взял / кому»,
+// отгрузка дописывает «отдал» в ту же строку. Закуп взят в другой день (или его смена уже сдана) — в смене дня
+// отгрузки своя строка «поставщик → получатель», «взял» = 0 (как у продажи под закуп другого дня).
+async function markShipInShift(o: any, ps: any[], toWho: string, day: string, invoiceNum: string) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? day : today()
+  const sup = await refsRepo.contragentNamesByIds(Array.from(new Set(ps.map((p: any) => p.supplierId).filter(Boolean))) as string[])
+  for (const p of ps) {
+    if (!p.respUserId) continue
+    const found = await reportRepo.rowsWithReportByPos([String(p.id)]) as any[]
+    const same = found.find(x => x.row.posId === p.id && x.rep.status === 'draft' && String(x.rep.date).slice(0, 10) === d)
+    if (same) { await reportRepo.updateRow(same.row.id, { toWho, qtyOut: String(p.qty), outPosId: p.id, invoiceNum } as any); continue }
+    let [draft] = await reportRepo.draftForDay(o.orgId, p.respUserId, d)
+    if (!draft) [draft] = await reportRepo.createReport({ orgId: o.orgId, logistId: p.respUserId, date: d, status: 'draft' })
+    const data = { fromWho: p.supplierId ? String((sup as any)[p.supplierId] || '') : '', name: p.name1c || p.oral || '', qtyIn: '0', commentIn: '',
+      toWho, qtyOut: String(p.qty), commentOut: '', invoiceNum, outPosId: p.id }
+    const ex = (await reportRepo.rowsByReport(draft.id) as any[]).find(r => r.outPosId === p.id && !r.posId)
+    if (ex) await reportRepo.updateRow(ex.id, data as any)
+    else await reportRepo.addRow({ ...data, reportId: draft.id } as any)
+  }
+}
+
+// ВТОРОЙ ШАГ ЗАКУПА С ПОЛУЧАТЕЛЕМ В СТРОКЕ — «✓ Продано / Доставлено» (железное правило владельца 17.12.2026).
+// Закуп уже проведён («Закуплено» выписало приходную) и стоит в «Готов к отправке». Здесь выписываются расходные
+// получателям (у получателя-филиала — его приходная тем же днём), карточка уходит в «Продано / Доставлено».
+export async function shipToRecipients(cardId: string, actor?: Session | null, date?: string): Promise<{ ok: true; numbers: string[] } | { ok: false; error: string }> {
+  const [o] = await repo.getOrder(cardId)
+  if (!o) return { ok: false as const, error: 'Заявка не найдена' }
+  if (o.kind !== 'purchase') return { ok: false as const, error: 'Это не закуп' }
+  if (o.isCancelled || o.status === 'Отменён') return { ok: false as const, error: 'Карточка отменена' }
+  if (!o.linkedDocId && !((o as any).posted1c && o.status === 'Проведён')) return { ok: false as const, error: 'Закуп ещё не проведён — сначала «Закуплено»' }
+  const pend = (await repo.recipientShipState([cardId])).filter(x => !x.shipped)
+  if (!pend.length) return { ok: false as const, error: 'Отгружать нечего: получателям по этому закупу уже всё отгружено' }
+  const wd = date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today() ? date : today()
+  let numbers: string[] = []
+  try { numbers = await shipPurchaseRecipients(cardId, wd, actor, 'sales') }
+  catch (e: any) { console.error('shipToRecipients', cardId, e); return { ok: false as const, error: 'Расходная получателю не выписана: ' + (e?.message || 'ошибка проводки') } }
+  if (!numbers.length) return { ok: false as const, error: 'Расходная получателю не выписана' }
+  // день доставки карточки = день отгрузки; позиции «трогаем», чтобы карточка встала в «Продано / Доставлено» этого дня
+  await repo.updateOrder(cardId, { delivered: wd === today() ? new Date() : stampOf(wd) } as any)
+  for (const x of pend) { try { await repo.updatePosition(x.posId, {}) } catch { /* отметка времени не критична */ } }
+  return { ok: true as const, numbers }
 }
 
 export const listByScreen = (orgId: string, screen: string) => repo.listByScreen(orgId, screen)
@@ -739,7 +788,7 @@ export async function assignLogist(cardId: string, respUserId: string, actor?: S
 
 // Обновить статус позиции (или всех). Логист возит: В работе→В пути→Доставлено.
 // Когда все позиции доставлены — карточка готова к учёту (toacc), иначе — «В работе».
-export async function setPositions(cardId: string, posId: string | undefined, status: string, actor?: Session | null, date?: string) {
+export async function setPositions(cardId: string, posId: string | undefined, status: string, actor?: Session | null, date?: string, opts?: { shipNow?: boolean }) {
   // РАБОЧАЯ ДАТА: логист отмечает доставку прошедшим днём — этим же днём ложится отметка
   // «доставлено» и проводится накладная/цепочка (правило владельца 18.11.2026).
   const wd = date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today() ? date : undefined
@@ -783,7 +832,7 @@ export async function setPositions(cardId: string, posId: string | undefined, st
           }
         } catch (e) { console.error('deliver chain', cardId, e) }
       } else {
-        try { const { postOrderInvoice } = await import('./invoice.service'); const r = await postOrderInvoice(cardId, actor, wd); posted = !!(r && r.ok) } catch (e) { console.error('deliver post', cardId, e) }
+        try { const { postOrderInvoice } = await import('./invoice.service'); const r = await postOrderInvoice(cardId, actor, wd, opts); posted = !!(r && r.ok) } catch (e) { console.error('deliver post', cardId, e) }
       }
     }
     // Провести не удалось (нет 1С-товара/поставщика) → карточка видна в «К учёту» как мост-просмотр.
@@ -1411,6 +1460,38 @@ export async function stepBack(cardId: string, actor?: Session | null): Promise<
   const kids = ((await repo.childrenOf(cardId)) as any[]).filter(c => c.source === 'direct_sale' && c.status !== 'Отменён')
 
   if (posted || delivered) {
+    // ЗАКУП С ПОЛУЧАТЕЛЕМ В СТРОКЕ — ДВА ШАГА, И НАЗАД ТОЖЕ ДВА (17.12.2026). Получателю уже отгружено → первый «назад»
+    // снимает только отгрузку (расходная получателю и приходная филиала-получателя), закуп остаётся проведённым и
+    // снова стоит в «Готов к отправке». Второй «назад» возвращает уже сам закуп к поставщику (ниже, как раньше).
+    if (o.kind === 'purchase' && (await repo.recipientShipState([cardId])).some(x => x.shipped)) {
+      const { sqlClient } = await import('../lib/db')
+      const tree = await sqlClient`
+        with recursive t as (
+          select d.id, d.number from documents d where d.source_order_id = ${cardId} and d.status <> 'cancelled' and d.type = 'sale'
+            and d.org_id = ${o.orgId} and d.parent_doc_id is null
+            and d.contragent_id in (select recipient_id from order_positions where card_id = ${cardId} and recipient_id is not null)
+          union
+          select d.id, d.number from documents d join t on d.parent_doc_id = t.id or d.origin_doc_id = t.id where d.status <> 'cancelled'
+        ) select id::text id, number from t` as unknown as Array<{ id: string; number: string }>
+      const ids = tree.map(d => d.id)
+      if (ids.length) {
+        const pay = await sqlClient`select count(*)::int n from payments where document_id = any(${ids})` as unknown as Array<{ n: number }>
+        if (pay[0]?.n) return { ok: false as const, error: 'По расходной получателю уже есть оплата — сначала отмените оплату, потом возвращайте карточку' }
+      }
+      const docSvc = await import('./document.service')
+      const numbers: string[] = []
+      for (const d of tree) { await docSvc.cancelDocument(d.id); if (d.number) numbers.push(String(d.number)) }
+      await repo.updateOrder(cardId, { delivered: null } as any)
+      const pids = positions.map((p: any) => String(p.id))
+      try { await reportRepo.deleteDraftOutOnlyByPos(pids) } catch { /* отчёта могло не быть */ }
+      try {
+        // номер сторнированной расходной из строки смены убираем (несданные смены)
+        for (const x of await reportRepo.rowsWithReportByPos(pids) as any[]) if (x.rep.status === 'draft' && x.row.invoiceNum) await reportRepo.updateRow(x.row.id, { invoiceNum: '' } as any)
+        await reportRepo.releaseDraftOutByPos(pids)
+      } catch { /* отчёта могло не быть */ }
+      await repo.insertHistory({ cardId, action: 'stepBack', detail: `↩ Возврат назад: отгрузка получателю сторнирована${numbers.length ? ' (' + numbers.join(', ') + ')' : ''} — закуп снова в «Готов к отправке», приходная остаётся`, userName: actor?.name || 'Система' })
+      return { ok: true as const, step: 'toReady', numbers }
+    }
     // У закупа сначала возвращают его продажу: проведённую дочь не трогаем.
     if (o.kind === 'purchase') {
       for (const ch of kids) {
@@ -1576,6 +1657,9 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
   // (ЗП-0082: Кристалл + Нипа), а доска режет его на куски по поставщикам. Подпись «от» бралась одна на всю карточку
   // («Магазин Кристалл +1») — и на куске с листом, который заказала Нипа, стоял Кристалл. Теперь у каждого куска —
   // заказчики ИМЕННО его позиций (связь закуп → заявка по товару), а в строке — чей это товар.
+  // Закуп с получателем в строке: какие его позиции ещё ждут «Продано / Доставлено», какие уже отгружены.
+  const shipSt = new Map<string, boolean>()
+  for (const x of await repo.recipientShipState(purchaseIds)) shipSt.set(String(x.posId), !!x.shipped)
   const rcpByPos = new Map<string, string[]>()
   for (const r of rcpRows as any[]) { if (!r.name) continue; const k = `${r.cardId}::${String(r.product || '').trim().toLowerCase()}`; const a = rcpByPos.get(k) || []; if (!a.includes(r.name)) a.push(r.name); rcpByPos.set(k, a) }
   // ПОЛУЧАТЕЛЬ ИЗ СТРОКИ ЗАКУПА — ГЛАВНЕЕ (слово владельца 17.12.2026: «там должно быть „от Базар Нипа“, он заказчик,
@@ -1624,7 +1708,8 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     // а там «позвонить перед выездом», «забрать у ворот» и прочее по делу.
     time: hhmm(o.createdAt), pay: o.payment || '', note: noteOf(o),
     // r — чей товар в строке: показываем, когда у закупа больше одного заказчика
-    items: poss.map(p => ({ ...item(p), r: all.length > 1 ? rcpOf(o, p).join(', ') || undefined : undefined })), ...extra })
+    // у закупа, ждущего отгрузки получателю, позиции куплены, но ещё не отданы — «проведено» им не ставим
+    items: poss.map(p => ({ ...item(p), ...(extra.ship ? { done: undefined } : {}), r: all.length > 1 ? rcpOf(o, p).join(', ') || undefined : undefined })), ...extra })
   }
 
   for (const o of cards as any[]) {
@@ -1676,7 +1761,13 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     // иначе любая сегодняшняя правка старой карточки поднимала её обратно в колонку.
     // Даты нет (прямой заказ, прямая продажа) — берём день отметки позиции.
     const dlvDay = dayOf(o.delivered)
-    const doneToday = o.positions.filter((p: any) => p.status === 'Доставлено'
+    // ЗАКУП С ПОЛУЧАТЕЛЕМ В СТРОКЕ — В ДВА ШАГА (железное правило владельца 17.12.2026). «Закуплено» выписало приходную,
+    // а получателю ещё не отгружено → карточка стоит в «Готов к отправке (закуп)» с кнопкой «✓ Продано / Доставлено»
+    // и в «Продано / Доставлено» не идёт, пока её не нажали.
+    const toShip = o.kind === 'purchase' ? o.positions.filter((p: any) => shipSt.get(String(p.id)) === false) : []
+    if (toShip.length) put('ready', o, toShip, { id: slug(o.id + 'ship'), badge: 'закуплено', ship: true })
+    const shipIds = new Set(toShip.map((p: any) => p.id))
+    const doneToday = o.positions.filter((p: any) => p.status === 'Доставлено' && !shipIds.has(p.id)
       && (dlvDay ? dlvDay === nowDay : dayOf(p.updatedAt) === nowDay))
     // ЗАКУП ПОД ЗАЯВКУ — НЕ «ПРОДАНО» (правило владельца 26.11.2026). Закуп, за которым стоит заявка
     // (procurement_links), сам ничего не продаёт: продажа — это заявка, она и встанет в колонку после доставки.
@@ -1684,7 +1775,7 @@ export async function logistBoard(orgId: string, userId: string, all = false) {
     // заказчика, хотя продажа ещё не выписана (ЗП-0062-261126 → Магазин Кристалл).
     const underSale = o.kind === 'purchase' && ((byPurchase as Map<string, string[]>).get(o.id) || []).length > 0
     const inDeliv = doneToday.length > 0 && !(o.kind === 'purchase' && hasChild.has(o.id)) && !underSale
-    if (inDeliv) put('deliv', o, doneToday, { badge: 'доставлено' })
+    if (inDeliv) put('deliv', o, doneToday, { badge: 'доставлено', ...(o.kind === 'purchase' && doneToday.some((p: any) => shipSt.get(String(p.id)) === true) ? { shipped: true } : {}) })
     // КУПЛЕННОЕ С ДОСКИ НЕ ПРОПАДАЕТ (правило владельца 02.12.2026: «карточка, если не перетащил, не должна уходить»).
     // Закуп режется на куски по поставщикам, приходная выписывается, только когда куплен ВЕСЬ закуп. Кусок, по которому
     // нажали «Закуплено», раньше исчезал совсем: из колонки поставщика он ушёл, а в «Продано / Доставлено» закуп под

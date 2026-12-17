@@ -26,7 +26,7 @@ import type { Session } from '@/lib/auth'
 // запоминается на устройстве): живое обновление доски перезаписывает карточки и стёрло бы её.
 type Item = { p?: string; n: string; a?: string; q: number; u?: string; r?: string; done?: boolean; got?: number | null; wait?: string }
 type Card = { id: string; col: string; code: string; client: string; who: string; time: string; pay?: string
-  k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; from?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
+  k?: 'buy' | 'sell'; info?: boolean; bought?: boolean; ship?: boolean; shipped?: boolean; from?: boolean; badge?: string; wait?: boolean; items: Item[]; tail?: string; note?: string }
 type Col = { id: string; name: string; fold?: boolean; stage?: boolean }
 
 // ЦВЕТ ШАПКИ ПО ЭТАПУ (слово владельца 03.12.2026): один цвет от светлого к глубокому — чем ближе к деньгам, тем темнее.
@@ -208,8 +208,21 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
 
   // Проводка: сначала правим кол-во до фактического, потом помечаем позиции «Доставлено».
   // Дальше всё делает система: у закупа — приходная, у продажи — расходная (как в кабинете).
+  // ВТОРОЙ ШАГ ЗАКУПА С ПОЛУЧАТЕЛЕМ В СТРОКЕ (железное правило владельца 17.12.2026): «Закуплено» выписало приходную,
+  // карточка ждёт в «Готов к отправке». «✓ Продано / Доставлено» выписывает расходную получателю.
+  function shipNow(c: Card) {
+    const its = c.items.filter(i => i.p)
+    if (!its.length) { say('нечего проводить'); return }
+    openAsk({ title: 'Продано / Доставлено', code: c.code, client: c.client, yes: '✓ Да, продано',
+      items: its.map(i => i.n + ' — ' + i.q + (i.u ? ' ' + i.u : '')),
+      notes: ['Выпишется расходная — товар уйдёт со склада, долг ляжет на «' + c.client + '».', 'Если получатель — наш филиал, у него тем же днём встанет приходная.'],
+      run: () => { act('Продано / Доставлено', async () => {
+        const r = await orderAction(c.code, 'shipRecipients', {}); if (!r.ok) throw new Error(r.error || 'расходная не выписана') })
+        setOpen(''); setEd('') } })
+  }
   function provesti(c: Card) {
     if (ro) return
+    if (c.ship) { shipNow(c); return }
     const nx = nextStep(c); if (!nx) return
     // ОТЛОЖЕННОЕ ОСТАЁТСЯ (правило владельца 26.11.2026): отмеченные оранжевым «⏸ отложено» не проводим —
     // они остаются в этой колонке, дальше идут только неотмеченные.
@@ -249,8 +262,12 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
   const backStep = (c: Card): { label: string; ask: string } | null => {
     if (ro) return null
     // купленный кусок закупа, который ещё не проведён: назад едет только он, накладных по нему нет
+    // закуп проведён и ждёт отгрузки получателю: назад — это его приходная
+    if (c.ship) return { label: '↩ назад', ask: 'Вернуть закуп ' + c.code + ' назад к поставщику?\n\nПриходная будет сторнирована: товар уйдёт со склада, долг поставщику снимется. Карточка снова встанет в колонку поставщика.' }
     if (c.bought) return { label: '↩ назад', ask: 'Вернуть этот кусок ' + c.code + ' назад к поставщику?\n\n' + c.items.length + ' поз. снова станут «не куплено» и встанут в колонку поставщика. Остальные куски закупа не меняются. Накладных по закупу ещё нет — сторнировать нечего.' }
     if (c.info) return null
+    // закуп, по которому получателю уже отгружено: первый шаг назад снимает только отгрузку
+    if (c.col === 'deliv' && c.k === 'buy' && c.shipped) return { label: '↩ вернуть назад', ask: 'Вернуть ' + c.code + ' назад в «Готов к отправке»?\n\nРасходная получателю «' + c.client + '» будет сторнирована: товар вернётся на склад, его долг снимется (у филиала уйдёт и его приходная). Приходная от поставщика остаётся.' }
     if (c.col === 'deliv') return c.k === 'buy'
       ? { label: '↩ вернуть назад', ask: 'Вернуть закуп ' + c.code + ' назад к поставщику?\n\nПриходная будет сторнирована: товар уйдёт со склада, долг поставщику снимется. Карточка снова встанет в колонку поставщика.' }
       : { label: '↩ вернуть назад', ask: 'Вернуть ' + c.code + ' назад в «Готов к отправке»?\n\nРасходная будет сторнирована: товар вернётся на склад, долг заказчика «' + c.client + '» снимется (у филиала уйдёт и его приходная).' }
@@ -442,7 +459,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                             onClick={e => { e.stopPropagation(); copy(cardText(c), c.code) }}><CopyIcon size={14} /></button>
                           {c.note && !isOpen && <span className="hasnote" title={c.note}>💬</span>}
                           {c.who && <span style={{ marginLeft: 'auto' }}>{c.who}</span>}
-                          {isOpen && !ro && (
+                          {isOpen && !ro && !c.ship && (
                             <button className="pen" aria-pressed={isEd} title={isEd ? 'Закончить правку' : 'Изменить карточку'}
                               onClick={e => { e.stopPropagation(); setEd(isEd ? '' : c.id); setAdding(false); setQ('') }}>{isEd ? '✓ готово' : '✎ изменить'}</button>
                           )}
@@ -473,7 +490,7 @@ export default function LogistBoard({ user, viewAs, backHref, adminOrgId }: { us
                                 onDoubleClick={e => { e.stopPropagation(); copy(posLine(it), 'позиция') }}
                                 onClick={() => {
                                   if (heldRef.current) { heldRef.current = false; return }   // это было долгое нажатие — копия, не отметка
-                                  if (!isEd && !c.info && !ro && !it.done) toggleHold(it) }}>
+                                  if (!isEd && !c.info && !c.ship && !ro && !it.done) toggleHold(it) }}>
                                 <span className="al" title={a.full}>{a.short}{it.r && <small className="rcp"> · {it.r}</small>}</span>
                                 {l > 0 && <span className="was">из {it.q}</span>}
                                 {it.u && <span className="un">{it.u}</span>}

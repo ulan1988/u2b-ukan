@@ -297,6 +297,22 @@ export const historyByOrg = (orgId: string, f: { user?: string; from?: string; t
 // (одна логистика обслуживает головной + филиалы; иначе outgoing филиала не виден).
 // all — ДОСКА ЛОГИСТА В АДМИНКЕ (правило владельца 26.11.2026): позиции ВСЕХ логистов орг. Проведённые/архив
 // берём только свежие (3 дня) — доске из них нужна лишь колонка «Продано / Доставлено» за сегодня.
+// ЗАКУП С ПОЛУЧАТЕЛЕМ В СТРОКЕ — В ДВА ШАГА (железное правило владельца 17.12.2026): «Закуплено» выписывает только
+// приходную, расходная получателю — по «Продано / Доставлено». Между шагами закуп «ждёт отгрузки»: он проведён,
+// у строки есть получатель (не наш склад), а расходной этому получателю по карточке ещё нет. Действует для карточек,
+// заведённых с SHIP_SINCE: более ранние отгружались сразу, их руками правленные случаи не поднимаем.
+export const SHIP_SINCE = '2026-12-17'
+export async function recipientShipState(cardIds: string[]) {
+  if (!cardIds.length) return [] as Array<{ cardId: string; posId: string; shipped: boolean }>
+  return await sqlClient`
+    select p.card_id "cardId", p.id "posId",
+      exists (select 1 from documents d where d.source_order_id = o.id and d.type = 'sale' and d.status <> 'cancelled'
+        and d.org_id = o.org_id and d.contragent_id = p.recipient_id) shipped
+    from order_positions p join orders o on o.id = p.card_id join contragents c on c.id = p.recipient_id
+    where p.card_id = any(${cardIds}) and o.kind = 'purchase' and (o.linked_doc_id is not null or o.posted_1c)
+      and o.created_at >= ${SHIP_SINCE}::date and c.warehouse_ref_id is null and p.product_id is not null` as unknown as Array<{ cardId: string; posId: string; shipped: boolean }>
+}
+
 export const positionsForLogist = (orgIds: string[], userId: string, all = false) =>
   db.select({ o: orders, p: orderPositions })
     .from(orderPositions).innerJoin(orders, eq(orderPositions.cardId, orders.id))
@@ -306,6 +322,12 @@ export const positionsForLogist = (orgIds: string[], userId: string, all = false
       all ? or(
         inArray(orders.screen, ['outgoing', 'reception', 'incoming']),
         and(inArray(orders.screen, ['bookkeeping', 'archive']), sql`${orderPositions.updatedAt} > now() - interval '3 days'`),
+        // закуп проведён, а получателю из строки ещё не отгружено — стоит в «Готов к отправке», сколько бы ни ждал
+        and(eq(orders.kind, 'purchase'), eq(orders.screen, 'bookkeeping'), sql`${orders.createdAt} >= ${SHIP_SINCE}::date`, sql`exists (
+          select 1 from order_positions rp join contragents rc on rc.id = rp.recipient_id
+          where rp.card_id = ${orders.id} and rc.warehouse_ref_id is null and rp.product_id is not null
+            and not exists (select 1 from documents sd where sd.source_order_id = ${orders.id} and sd.type = 'sale' and sd.status <> 'cancelled'
+              and sd.org_id = ${orders.orgId} and sd.contragent_id = rp.recipient_id))`),
       ) : or(
         // Свои позиции: активные экраны + проведённые/архив — чтобы «Выполнено · доставлено мной»
         // показывало доставленное и после проводки накладной (иначе история пропадала).
@@ -446,6 +468,8 @@ export async function accountingCardsOfDay(orgId: string, day: string, userId: s
       and not exists (select 1 from procurement_links l where l.purchase_card_id = o.id)
       and not exists (select 1 from orders ch where ch.parent_card_id = o.id)
       and not exists (select 1 from documents s where s.source_order_id = o.id and s.type = 'sale' and s.status = 'posted')
+      and not (o.created_at >= ${SHIP_SINCE}::date and exists (select 1 from order_positions rp join contragents rc on rc.id = rp.recipient_id
+        where rp.card_id = o.id and rc.warehouse_ref_id is null and rp.product_id is not null))
       and (${all}::boolean or exists (select 1 from order_positions p where p.card_id = o.id and (p.resp_user_id = ${userId} or p.resp_user_id is null)))
     order by d.created_at` as unknown as Array<any>
   return { own, nipa, stock }

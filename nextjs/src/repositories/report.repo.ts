@@ -31,6 +31,11 @@ export const releaseDraftOutByPos = (posIds: string[]) => posIds.length
   ? db.update(dailyReportRows).set({ outPosId: null, qtyOut: '0' }).where(and(inArray(dailyReportRows.outPosId, posIds),
       inArray(dailyReportRows.reportId, db.select({ id: dailyReports.id }).from(dailyReports).where(eq(dailyReports.status, 'draft')))))
   : Promise.resolve()
+// Шаг назад отгрузки получателю: строка «только отдал» (закуп взят в другой день) уходит из несданных смен целиком.
+export const deleteDraftOutOnlyByPos = (posIds: string[]) => posIds.length
+  ? db.delete(dailyReportRows).where(and(inArray(dailyReportRows.outPosId, posIds), sql`${dailyReportRows.posId} is null`,
+      inArray(dailyReportRows.reportId, db.select({ id: dailyReports.id }).from(dailyReports).where(eq(dailyReports.status, 'draft')))))
+  : Promise.resolve()
 // Строки смен по позициям (свои и «отдал» в общей строке сделки) вместе со сменой — для переноса дня карточки.
 export const rowsWithReportByPos = (posIds: string[]) => posIds.length
   ? db.select({ row: dailyReportRows, rep: dailyReports }).from(dailyReportRows)

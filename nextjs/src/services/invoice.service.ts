@@ -20,7 +20,7 @@ async function ownWarehouseOf(contragentId: string): Promise<{ whId: string; nam
   return wid ? { whId: String(wid), name: String((c as any).name || 'наш склад') } : null
 }
 
-export async function postOrderInvoice(cardId: string, actor?: Session | null, dateOverride?: string) {
+export async function postOrderInvoice(cardId: string, actor?: Session | null, dateOverride?: string, opts?: { shipNow?: boolean }) {
   const [o] = await orderRepo.getOrder(cardId)
   if (!o) return { ok: false as const, error: 'Заявка не найдена' }
   if (o.linkedDocId) return { ok: false as const, error: 'Накладная уже проведена' }
@@ -234,12 +234,13 @@ export async function postOrderInvoice(cardId: string, actor?: Session | null, d
       : `Проведено без приходной: ${Array.from(new Set(ownNotes)).join('; ')}`,
     userName: actor?.name || 'Система',
   })
-  // ЗАКУП С ПОЛУЧАТЕЛЯМИ В СТРОКАХ: товар не оседает на складе — тем же днём уходит расходной
-  // каждому получателю (а если получатель — наш склад, перемещением). Делаем это ЗДЕСЬ, на
-  // проводке, поэтому работает любой путь: доставка логистом, задним числом, ручная проводка.
-  // Повторная проводка не отгружает дважды (проверка по уже созданным расходным карточки).
+  // ЗАКУП С ПОЛУЧАТЕЛЯМИ В СТРОКАХ — В ДВА ШАГА (железное правило владельца 17.12.2026: «с кнопкой Закуплено он
+  // попадает в Готов к отправке, потом с кнопкой Продано — в Продано»). Проводка закупа выписывает ТОЛЬКО приходную;
+  // расходную получателю выписывает второй шаг — «✓ Продано / Доставлено» (order.service.shipToRecipients). Здесь
+  // сразу делаем лишь перемещение на другой наш склад (это не продажа). Исключение — карточка ЗАДНИМ ЧИСЛОМ
+  // (opts.shipNow): всё уже случилось, приход и расход встают одной кнопкой (правило 18.11.2026).
   if (isPurchase) {
-    try { const { shipPurchaseRecipients } = await import('./order.service'); await shipPurchaseRecipients(cardId, acceptDate, actor) }
+    try { const { shipPurchaseRecipients } = await import('./order.service'); await shipPurchaseRecipients(cardId, acceptDate, actor, opts?.shipNow ? 'all' : 'transfers') }
     catch (e) { console.error('shipPurchaseRecipients', cardId, e) }
   }
   return { ok: true as const, number: numbers[0] }

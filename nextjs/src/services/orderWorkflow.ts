@@ -231,6 +231,12 @@ export async function dispatchAction(id: string, action: string, actor: Session 
     if (Array.isArray(payload?.posIds) && payload.posIds.length) return await unbuyPositions(id, payload.posIds.map(String), actor)
     return await stepBack(id, actor)
   }
+  // Второй шаг закупа с получателем в строке: «✓ Продано / Доставлено» → расходная получателю.
+  if (action === 'shipRecipients') {
+    if (!actor || !['admin', 'super_admin', 'logist'].includes(actor.role)) return { ok: false as const, error: 'Недостаточно прав' }
+    const { shipToRecipients } = await import('./order.service')
+    return await shipToRecipients(id, actor, payload?.date ? String(payload.date) : undefined)
+  }
   // Удаление карточки — не переход статуса, а снятие записи целиком (ошибочно заведённая).
   if (action === 'deleteCard') { const { deleteOrder } = await import('./order.service'); return await deleteOrder(id, actor) }
   if (action === 'confirmChange') { const { confirmChange } = await import('./order.service'); return await confirmChange(id, actor) }
