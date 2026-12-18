@@ -3,7 +3,30 @@
 // не запоминаем — там цена перекладывается автоматически, а не договорная.
 import * as repo from '../repositories/supplierPrice.repo'
 
-export const pricesOfSupplier = (supplierId: string) => repo.pricesOfSupplier(supplierId)
+// ЦЕНЫ СВОЕГО ПОСТАВЩИКА, А НЕ ЗАВОДА (слово владельца 18.12.2026: «поставщик листогиб, а предлагает цены Завод Металл
+// профиль — он должен сохранить цены по группировкам поставщиков»). Сначала — то, что запомнено за поставщиком из его
+// приходных. Поставщик — наша организация (Нипа листогиб, Адал Строй 2): чего в запомненном нет, берётся из ЕЁ прайса
+// по типу цены, по которому она нам продаёт (у Нипы для головного «спец»: J 400, H 900, углы 550). Цвет ищется по
+// базовому товару — самое длинное имя-начало («J - профиль 7004» → «J - профиль»). Изделия (цена за см) не берём.
+export async function pricesOfSupplier(supplierId: string): Promise<Record<string, number>> {
+  const own = await repo.pricesOfSupplier(supplierId)
+  try {
+    const src = await repo.ownOrgPriceList(supplierId)
+    if (!src) return own
+    const { priceForClient, isIzdelie } = await import('../lib/lineAmount')
+    const nrm = (s: any) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е')
+    const list = src.list.filter(x => !isIzdelie(x.name)).map(x => ({ key: nrm(x.name), val: priceForClient(x, src.priceType) }))
+      .filter(x => x.val > 0 && x.key).sort((a, b) => b.key.length - a.key.length)
+    const out: Record<string, number> = {}
+    for (const p of src.products) {
+      if (isIzdelie(p.name)) continue
+      const n = nrm(p.name)
+      const hit = list.find(x => x.key === n) || list.find(x => n.startsWith(x.key + ' '))
+      if (hit) out[p.id] = hit.val
+    }
+    return { ...out, ...own }
+  } catch (e) { console.error('pricesOfSupplier list', supplierId, e); return own }
+}
 
 export async function savePrices(supplierId: string, items: Array<{ productId: string; price: number }>) {
   let saved = 0
