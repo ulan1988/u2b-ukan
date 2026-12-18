@@ -5,6 +5,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { confirmSimilar } from '@/lib/similarAsk'
 import { cardProgress, fmtCreated } from '@/lib/adminFmt'
+import { toYMD } from '@/lib/num'
 import { RalDot, extractRal, ralOrdered } from '@/lib/ral'
 import { itemName } from '@/lib/itemName'
 import { lineAmount, isIzdelie } from '@/lib/lineAmount'
@@ -183,6 +184,19 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   }
 
   const inDate = (o: any) => inPeriod(o.createdAt, period, day)
+  // ВЫПОЛНЕННАЯ КАРТОЧКА СТОИТ ДНЁМ ВЫПОЛНЕНИЯ, А НЕ СОЗДАНИЯ (слово владельца 18.12.2026: «создание карточки ничего не
+  // значит, нам важен день его выполнения»). Карточка от 15.12, отправленная 18.12, в «Сегодня» не показывалась —
+  // фильтр брал день создания, и мастер её терял. День выполнения = день накладной карточки (docDate). Накладной ещё
+  // нет (карточка у логиста) — работа не закрыта, по дате не прячем.
+  const doneAt = (o: any) => (o.docDate ? o.docDate + 'T12:00:00' : '')
+  const inDoneDate = (o: any) => (o.docDate ? inPeriod(doneAt(o), period, day) : (notClosed(o) || inDate(o)))
+  const byDone = (a: any, b: any) => (b.docDate || '').localeCompare(a.docDate || '') || (b.createdAt || '').localeCompare(a.createdAt || '')
+  const dm = (ymd: string) => ymd.slice(8, 10) + '.' + ymd.slice(5, 7)
+  // Подпись времени карточки: создана и выполнена в один день — время; иначе день выполнения и когда создана.
+  const doneLabel = (o: any) => {
+    const made = o.createdAt ? toYMD(new Date(o.createdAt)) : ''
+    return o.docDate && made && o.docDate !== made ? '📅 ' + dm(o.docDate) + ' · создан ' + dm(made) : '🕒 ' + fmtCreated(o.createdAt)
+  }
   // НЕЗАВЕРШЁННУЮ РАБОТУ ПО ДАТЕ НЕ ПРЯЧЕМ: день применяется только там, где он закрывается
   // (касса, отправлено). Иначе карточка, заведённая задним числом или вчера, пропадала со
   // стола мастера — её нельзя было ни принять, ни оплатить.
@@ -241,14 +255,14 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   // 💵 Касса Нипы — внутренняя продажа (расходная проведена), НЕ долг головному. Делим: оплачено / забрано (в долг).
   const cardSum = (o: any) => (o.positions || []).reduce((s: number, p: any) => s + lineAmount({ name: p.name1c || p.oral, qty: p.qty, price: p.price, widthCm: p.widthCm }), 0)
   const cardDebt = (o: any) => Math.max(0, Math.round(cardSum(o) - (Number(o.paidCash || 0) + Number(o.paidKaspi || 0) + Number(o.paidQr || 0))))
-  const kassaDone = orders.filter(o => (isProd(o) || isZK(o)) && !o.isCancelled && !o.pendingDebtHead && (phase(o) === 'sold' || (!!o.linkedDocId && notClosed(o))) && inDate(o)).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  const kassaDone = orders.filter(o => (isProd(o) || isZK(o)) && !o.isCancelled && !o.pendingDebtHead && (phase(o) === 'sold' || (!!o.linkedDocId && notClosed(o))) && inDoneDate(o)).sort(byDone)
   const kassaPaid = kassaDone.filter(o => cardDebt(o) <= 0)   // Оплатили
   const kassaTaken = kassaDone.filter(o => cardDebt(o) > 0)    // Забрано (в долг)
   // 🏢 Отправлено — карточка ушла к головному (кнопка «К Адал Строй 2») или уже у логиста:
   // этап 'sent', экран — бухгалтерия. Без этой секции карточка пропадала из кабинета совсем,
   // и мастер не видел, что именно он сегодня отгрузил.
-  const sentOut = orders.filter(o => (isProd(o) || isZK(o)) && !o.isCancelled && phase(o) === 'sent' && inDate(o))
-    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  const sentOut = orders.filter(o => (isProd(o) || isZK(o)) && !o.isCancelled && phase(o) === 'sent' && inDoneDate(o))
+    .sort(byDone)
   const sold = [...kassaDone, ...sentOut]   // совместимость: пустой экран — когда нет ни работы, ни продаж
   const incoming = orders.filter(o => ['incoming', 'reception'].includes(o.screen) && !o.isCancelled && !isProd(o) && !isZK(o) && !isMyRequest(o))
   // Для филиала входящее = заказы на производство: объединяем в одну вкладку (без дубля «Входящие»).
@@ -877,7 +891,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
                           ? <span style={{ fontSize: 11.5, background: '#fde3d0', color: '#c0532a', padding: '2px 9px', borderRadius: 20, fontWeight: 800 }} title="Оплачено частично — остаток в долг">🟠 долг {debtLeft.toLocaleString('ru-RU')} ₸</span>
                           : <span style={{ fontSize: 11.5, background: '#e8f5ee', color: '#2e8a5e', padding: '2px 9px', borderRadius: 20, fontWeight: 800 }} title="Оплачено полностью">✓ оплачено</span>}
                       <NoteTag o={o} />
-                      <span style={{ fontSize: 12, color: '#5f5952', marginLeft: 'auto' }}>🕒 {fmtCreated(o.createdAt)}</span>
+                      <span style={{ fontSize: 12, color: '#5f5952', marginLeft: 'auto' }}>{doneLabel(o)}</span>
                       <CopyBtn o={o} />
                     </div>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 8 }}>
@@ -926,7 +940,7 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
                       {o.payment && <span style={{ fontSize: 11, background: '#e8f5ee', color: '#2e8a5e', padding: '2px 8px', borderRadius: 20, fontWeight: 700 }}>{o.payment}</span>}
                       {debtLeft > 0 && <span style={{ fontSize: 11.5, background: '#fde3d0', color: '#c0532a', padding: '2px 9px', borderRadius: 20, fontWeight: 800 }} title="Забрано в долг — не погашено">🟠 долг {debtLeft.toLocaleString('ru-RU')} ₸</span>}
                       <NoteTag o={o} />
-                      <span style={{ fontSize: 12, color: '#5f5952', marginLeft: 'auto' }}>🕒 {fmtCreated(o.createdAt)}</span>
+                      <span style={{ fontSize: 12, color: '#5f5952', marginLeft: 'auto' }}>{doneLabel(o)}</span>
                       <CopyBtn o={o} />
                     </div>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 8 }}>

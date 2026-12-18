@@ -532,11 +532,12 @@ async function withPositions(rows: any[]) {
   const { sqlClient } = await import('../lib/db')
   const docIds = rows.map(r => r.linkedDocId).filter(Boolean) as string[]
   const docNum: Record<string, string> = {}
+  const docDay: Record<string, string> = {}   // день накладной карточки — день её ВЫПОЛНЕНИЯ (кабинет мастера: «Отправлено», «Касса»)
   const paidByDoc: Record<string, number> = {}   // всего оплачено по чеку (продажа + погашения долга)
   const paidAccs: Record<string, { account: string; amount: number }[]> = {}   // те же деньги по счетам
   if (docIds.length) {
-    const dn = await sqlClient`select id, number from documents where id = any(${docIds})` as unknown as Array<any>
-    for (const d of dn) docNum[d.id] = d.number
+    const dn = await sqlClient`select id, number, to_char(date, 'YYYY-MM-DD') as ymd from documents where id = any(${docIds})` as unknown as Array<any>
+    for (const d of dn) { docNum[d.id] = d.number; docDay[d.id] = d.ymd || '' }
     // По счетам: журнал чеков показывает, КУДА легли деньги (слово владельца 05.12.2026), сумма — для остатка долга.
     const pp = await sqlClient`select p.document_id did, coalesce(a.name, 'без счёта') account, coalesce(sum(p.amount),0)::float s
       from payments p left join cash_accounts a on a.id = p.cash_account_id
@@ -650,6 +651,7 @@ async function withPositions(rows: any[]) {
     // Все получатели закупа (для подсказки/шторки) — в шапке показываем свёрнуто.
     recipients: o.kind === 'purchase' ? (recByCard[o.id] || []) : [],
     docNumber: o.linkedDocId ? (docNum[o.linkedDocId] || '') : '',
+    docDate: o.linkedDocId ? (docDay[o.linkedDocId] || '') : '',
     paidTotal: o.linkedDocId ? (paidByDoc[o.linkedDocId] || 0) : 0,   // всего оплачено (для остатка долга)
     paidBy: o.linkedDocId ? (paidAccs[o.linkedDocId] || []) : [],     // на какие счета легли деньги чека
     returnedSum: retSum[o.id] || 0,
