@@ -470,7 +470,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
     if (!r?.ok) { setFlash('⚠ ' + (r?.error || 'Не удалось')); setTimeout(() => setFlash(''), 5000); return }
     setLot(null)
     await reload(); onSaved?.()
-    setFlash('✓ Отправлено заказчику: ' + (lotPlan.cand.name || '') + (r.data?.saleNumber ? ' · ' + r.data.saleNumber : '')); setTimeout(() => setFlash(''), 5000)
+    setFlash((lotPlan.mode === 'release' ? '✓ Осталось на складе: ' : '✓ Отправлено заказчику: ') + (lotPlan.cand.name || '') + (r.data?.saleNumber ? ' · ' + r.data.saleNumber : '')); setTimeout(() => setFlash(''), 5000)
   }
   async function openMerge() {
     setMerging(true); setMPick({}); setMQ('')
@@ -699,7 +699,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 ? <div><label style={lbl}>ЗАКАЗЧИК (кому товар / на кого долг)</label>
                     <button type="button" onClick={() => openLot()} title="Чья это партия: отдать её другой расходной. Долги, склад и деньги не меняются"
                       style={{ ...inp, background: '#f6f3f0', textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: data.customer ? 'inherit' : '#a09889' }}>{data.customer || '— партия свободна —'}</span>
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: data.customer ? 'inherit' : '#a09889' }}>{data.customer || ((data.warehouse?.name || 'Склад') + ' · на складе, никому не ушло')}</span>
                       <span style={{ color: '#5b3fa8', fontWeight: 700, fontSize: 12, whiteSpace: 'nowrap' }}>✎ изменить</span>
                     </button></div>
                 : !creating && data.customer && <div><label style={lbl}>ЗАКАЗЧИК (кому товар / на кого долг)</label><input style={{ ...inp, background: '#f6f3f0' }} value={data.customer} disabled /></div>}
@@ -990,10 +990,13 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
         // этот товар уже отгружен без прихода (расходная без партии); остальные выходят по поиску. Прежнего покупателя и поставщика не показываем.
         const hasSale = new Map<string, any[]>()
         for (const c of lotCands) if (c.buyerId && Number(c.sold) - Number(c.fromThis) - Number(c.fromOther) > 0.0005) hasSale.set(c.buyerId, [...(hasSale.get(c.buyerId) || []), c])
+        // НАШ СКЛАД В СПИСКЕ (слово владельца 18.12.2026: «Центр-Склад не выбирается, а я хотел, чтоб осталась Центр-Склада»):
+        // партию забрала расходная — склад этой накладной стоит ПЕРВЫМ, выбор снимает привязку (товар остаётся на складе).
+        const isOwnWh = (c: any) => !!c.warehouseRefId && String(c.warehouseRefId) === String(data?.warehouse?.id || o.warehouseId || whId)
         const who = cagList
-          .filter((c: any) => c.id !== o.contragentId && !c.warehouseRefId && (!lotSrc?.buyer || String(c.name) !== lotSrc.buyer))
-          .filter((c: any) => (lotQ.trim() ? matchWords(lotQ, c.name) : hasSale.has(c.id)))
-          .sort((a: any, b: any) => Number(hasSale.has(b.id)) - Number(hasSale.has(a.id)) || String(a.name).localeCompare(String(b.name), 'ru'))
+          .filter((c: any) => c.id !== o.contragentId && (c.warehouseRefId ? (isOwnWh(c) && !!lotSrc?.fromSaleId) : true) && (!lotSrc?.buyer || String(c.name) !== lotSrc.buyer))
+          .filter((c: any) => (isOwnWh(c) ? (!lotQ.trim() || matchWords(lotQ, c.name)) : lotQ.trim() ? matchWords(lotQ, c.name) : hasSale.has(c.id)))
+          .sort((a: any, b: any) => Number(isOwnWh(b)) - Number(isOwnWh(a)) || Number(hasSale.has(b.id)) - Number(hasSale.has(a.id)) || String(a.name).localeCompare(String(b.name), 'ru'))
           .slice(0, 40)
         return (
           <div onClick={() => setLot(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(23,43,77,.45)', zIndex: 70, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
@@ -1050,7 +1053,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                         <div key={c.id} onClick={() => planLot(c)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 8px', borderBottom: '1px solid #f6f4f1', cursor: 'pointer' }}>
                           <span style={{ fontWeight: 700, fontSize: 14, overflowWrap: 'anywhere' }}>{c.name}</span>
                           <span style={{ marginLeft: 'auto', fontSize: 12, color: own.length ? '#2e8a5e' : COLORS.textMuted, textAlign: 'right' }}>
-                            {own.length ? 'ему уже отгружено без прихода: ' + own.map((x: any) => x.number + ' · ' + q3(Number(x.sold) - Number(x.fromThis) - Number(x.fromOther))).join(', ') : lotSrc.fromSaleId ? 'переадресовать ему' : 'выписать ему расходную'}
+                            {isOwnWh(c) ? '🏬 оставить на складе — снять привязку к расходной' : own.length ? 'ему уже отгружено без прихода: ' + own.map((x: any) => x.number + ' · ' + q3(Number(x.sold) - Number(x.fromThis) - Number(x.fromOther))).join(', ') : lotSrc.fromSaleId ? 'переадресовать ему' : 'выписать ему расходную'}
                           </span>
                           <span style={{ color: '#5b3fa8', fontWeight: 700 }}>→</span>
                         </div>
@@ -1062,7 +1065,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 {/* ШАГ 3 — домино и подтверждение */}
                 {lotPlan && (
                   <div style={{ padding: '4px 6px' }}>
-                    <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8, overflowWrap: 'anywhere' }}>Отправить заказчику «{lotPlan.cand?.name}»?</div>
+                    <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8, overflowWrap: 'anywhere' }}>{lotPlan.mode === 'release' ? <>Оставить на складе «{lotPlan.cand?.name}»?</> : <>Отправить заказчику «{lotPlan.cand?.name}»?</>}</div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                       <span style={{ fontSize: 13 }}>Количество (до {q3(lotPlan.max)}):</span>
                       <input ref={cursorHere} type="number" step="any" min={0} value={lotQty} onChange={e => setLotQty(e.target.value)}
@@ -1081,7 +1084,7 @@ export default function InvoiceForm({ id, createKind, orgId: newOrgId, fromId, w
                 <button onClick={() => setLot(null)} style={{ padding: '9px 18px', borderRadius: 8, border: '1.5px solid #e6e2dc', background: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14, fontFamily: 'inherit' }}>{lotPlan ? '✕ Нет' : 'Закрыть'}</button>
                 {lotPlan && <button onClick={doLot} disabled={busy || !(Number(lotQty) > 0) || Number(lotQty) > lotPlan.max}
                   style={{ padding: '9px 20px', borderRadius: 8, border: 'none', background: '#5b3fa8', color: '#fff', cursor: 'pointer', fontWeight: 800, fontSize: 14, fontFamily: 'inherit', opacity: busy || !(Number(lotQty) > 0) || Number(lotQty) > lotPlan.max ? 0.5 : 1 }}>
-                  {busy ? '…' : '✓ Да, отправить'}</button>}
+                  {busy ? '…' : lotPlan.mode === 'release' ? '✓ Да, оставить на складе' : '✓ Да, отправить'}</button>}
               </div>
             </div>
           </div>

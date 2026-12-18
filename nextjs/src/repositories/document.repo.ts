@@ -42,7 +42,9 @@ export async function insertDocumentPosting(doc: NewDoc, lines: NewLine[], moves
 // под этот закуп (procurement_links) → заказчик карточки-основания. Ключ — id строки.
 export async function lineCustomers(docId: string): Promise<Record<string, string>> {
   const rows = await sqlClient`
-    select l.id::text lid,
+    select l.id::text lid, l.qty::float lq,
+      (select coalesce(sum(dl.qty), 0)::float from doc_links dl join documents sd on sd.id = dl.sale_doc_id
+         where dl.purchase_doc_id = l.document_id and dl.product_id = l.product_id and sd.status <> 'cancelled') used,
       (select string_agg(x.nm || ' ' || trim(to_char(x.q, 'FM999999990.###')), ', ' order by x.q desc) from (
          select coalesce(c.name, '—') nm, sum(dl.qty) q from doc_links dl join documents sd on sd.id = dl.sale_doc_id
          left join contragents c on c.id = sd.contragent_id
@@ -52,9 +54,16 @@ export async function lineCustomers(docId: string): Promise<Record<string, strin
          join orders so on so.id = pl.sale_card_id left join contragents c on c.id = so.contact_id
          where d.id = l.document_id) planned,
       (select c.name from documents d join orders o on o.id = d.source_order_id join contragents c on c.id = o.contact_id where d.id = l.document_id) card
-    from document_lines l where l.document_id = ${docId}` as unknown as Array<{ lid: string; sold: string | null; planned: string | null; card: string | null }>
+    from document_lines l where l.document_id = ${docId}` as unknown as Array<{ lid: string; lq: number; used: number; sold: string | null; planned: string | null; card: string | null }>
   const out: Record<string, string> = {}
-  for (const r of rows) { const v = r.sold ? 'ушло: ' + r.sold : r.planned ? 'для: ' + r.planned : r.card ? 'для: ' + r.card : ''; if (v) out[r.lid] = v }
+  const n3 = (n: number) => (Math.round(n * 1000) / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 3 })
+  for (const r of rows) {
+    // Ушла только ЧАСТЬ партии — так и пишем («Базар Нипа 1» читалось как «вся строка ушла Базар Нипе»).
+    const free = Math.round((Number(r.lq || 0) - Number(r.used || 0)) * 1000) / 1000
+    const v = r.sold ? 'ушло: ' + r.sold + (free > 0.0005 ? ` · свободно ${n3(free)} из ${n3(Number(r.lq || 0))}` : '')
+      : r.planned ? 'для: ' + r.planned : r.card ? 'для: ' + r.card : ''
+    if (v) out[r.lid] = v
+  }
   return out
 }
 

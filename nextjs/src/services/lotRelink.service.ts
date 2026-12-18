@@ -162,7 +162,6 @@ export async function sendLotTo(docId: string, input: RelinkLotInput, actor?: { 
   if (!input.toContragentId) return fail('Выберите заказчика')
   const [c] = await docRepo.contragentById(input.toContragentId)
   if (!c) return fail('Заказчик не найден')
-  if ((c as any).warehouseRefId) return fail(`«${c.name}» — это наш склад: товар и так на складе, отправлять некому`)
   if (c.id === p.contragentId) return fail('Это поставщик этой накладной')
   const pid = input.productId
   const line = (await docRepo.lotLines(docId)).find(l => l.productId === pid)
@@ -170,6 +169,40 @@ export async function sendLotTo(docId: string, input: RelinkLotInput, actor?: { 
   const fromId = input.fromSaleId || null
   const [from] = fromId ? await docRepo.getDoc(fromId) : [null]
   if (fromId && (!from || from.type !== 'sale' || from.orgId !== p.orgId)) return fail('Прежняя расходная не найдена')
+
+  // «ОСТАВИТЬ НА ЦЕНТР-СКЛАДЕ» (слово владельца 18.12.2026: «я хотел, чтоб она осталась Центр-Склада, а Центр-Склад в
+  // изменении заказчика не выбирается»). Заказчик — НАШ СКЛАД: товар никому не отправляем, а снимаем привязку партии
+  // к расходной — партия снова свободна («никому не ушло»). Сама расходная не меняется: покупателю отгружено, долг его.
+  if ((c as any).warehouseRefId) {
+    if (String((c as any).warehouseRefId) !== String(p.warehouseId)) return fail(`Партия лежит на другом складе — на «${c.name}» её переносят перемещением`)
+    if (!from) return fail(`Этот остаток партии и так на складе «${c.name}» — никому не ушёл`)
+    const rows = await docRepo.lotLinkRows(pid, [docId, from.id])
+    const mine = rows.filter(r => r.purchaseDocId === docId && r.saleDocId === from.id)
+    const have = r3(mine.reduce((a, r) => a + (Number(r.qty) || 0), 0))
+    if (have <= 0) return fail('Эта расходная из партии ничего не берёт')
+    const Q = r3(Math.min(input.qty && input.qty > 0 ? input.qty : have, have))
+    const [fb] = from.contragentId ? await docRepo.contragentById(from.contragentId) : [null]
+    const fromName = `${from.number} (${fb?.name || '—'}, ${dmy(from.date)})`
+    const lines = [
+      `«${line.name}» ${num(Q)} из партии ${p.number}: привязка к ${fromName} снимается — эти ${num(Q)} остаются на складе «${c.name}» (никому не ушли).`,
+      `Расходная ${from.number} не меняется: товар покупателю отгружен, его долг прежний. Себестоимость этих ${num(Q)} у неё будет считаться по последнему приходу, а не по этой партии (${money(r2(line.price))}).`,
+      'Долги, склад и деньги не меняются.',
+    ]
+    const plan = { qty: Q, max: have, product: line.name, to: c.name, from: from.number, shift: 0, lines, mode: 'release' as const }
+    if (dry) return { ok: true as const, dry: true, ...plan }
+    const upd: Array<{ id: string; qty: number }> = [], del: string[] = []
+    let left = Q
+    for (const r of mine) {
+      if (left <= 0) break
+      const cur = Number(r.qty) || 0
+      const t = r3(Math.min(cur, left)); left = r3(left - t)
+      if (r3(cur - t) <= 0) del.push(r.id); else upd.push({ id: r.id, qty: r3(cur - t) })
+    }
+    const userName = actor?.name || ''
+    const detail = lines.slice(0, -1).join(' ')
+    await docRepo.applyLotRelink(upd, del, [], [docId, from.id].map(documentId => ({ documentId, action: 'relink', detail, userName })))
+    return { ok: true as const, dry: false, ...plan }
+  }
   if (from && from.contragentId === c.id) return fail('Партия и так у этого заказчика')
 
   // A. Заказчику этот товар УЖЕ ОТГРУЖЕН, а прихода под отгрузку нет (расходная без партии) — значит это и есть
