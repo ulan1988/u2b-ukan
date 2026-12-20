@@ -18,12 +18,16 @@ const norm = (s: string) => (s || '').trim().toLowerCase().replace(/ё/g, 'е').
 const num = (s: string) => Number((s || '').replace(',', '.')) || 0
 const thickOf = (name: string) => { const m = (name || '').match(/(\d+(?:[.,]\d+)?)\s*мм/i); return m ? m[1].replace('.', ',') + 'мм' : '' }
 const THICK_SET = ['0,35мм', '0,4мм', '0,45мм']
+// Размер листа в «Материалах» (слово владельца 20.12.2026): по умолчанию 1,25×2 м — имя листа как есть;
+// выбран 1,25×2,5 м — к имени дописывается хвост, и это отдельный товар (вариант), листагиб продаёт его поштучно.
+const SHEET_SIZES = [{ key: '', label: '1,25×2 м' }, { key: '1,25х2,5м', label: '1,25×2,5 м' }]
+const SIZE_TAIL_RE = /\s1,25х2,5м$/i
 const KOMPLEKT_CHIPS = ['Изделие', 'J - профиль', 'H - профиль', 'Внут. угол (пр)', 'Нар. угол (пр)']
 const FOLDERS = [
   { key: 'vodostok', label: 'Водосток', match: (p: any) => norm(p.group) === 'водосток', levels: ['cat', 'subgroup'] },
   { key: 'evrobrus', label: 'Евро брус', match: (p: any) => norm(p.cat) === 'евро брус', levels: ['subgroup'], thickness: true },
   { key: 'kompl', label: 'Комплект.', match: (p: any) => norm(p.cat).includes('комплект'), build: true, levels: ['subgroup'] },
-  { key: 'material', label: 'Материалы', match: (p: any) => norm(p.group) === 'материалы', levels: [] },
+  { key: 'material', label: 'Материалы', match: (p: any) => norm(p.group) === 'материалы', levels: [], sizes: true },
   { key: 'cherep', label: 'Металлоч.', match: (p: any) => norm(p.cat) === 'металлочерепица', levels: ['subgroup'] },
 ]
 const inp: CSSProperties = { padding: '9px 10px', borderRadius: 9, border: '1.5px solid #e6e2dc', fontSize: 15, fontWeight: 700, fontFamily: 'inherit', boxSizing: 'border-box', width: '100%', outline: 'none' }
@@ -49,6 +53,7 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
   const [path, setPath] = useState<string[]>([])
   const [thick, setThick] = useState('')
   const [kfilter, setKfilter] = useState('')
+  const [size, setSize] = useState('')   // размер листа в «Материалах»: '' = 1,25×2 м
   const [color, setColor] = useState('')
   const [allColors, setAllColors] = useState(false)
   const [q, setQ] = useState('')
@@ -143,6 +148,8 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
     // с подгруппой '') общий для всей ветки — показываем в каждой подпапке категории.
     for (let i = 0; i < levels.length; i++) if (path[i]) base = base.filter((p: any) => { const v = (p[levels[i]] || '').trim(); return v === path[i] || v === '' })
     if (thick) base = base.filter((p: any) => thickOf(p.name) === thick)
+    // Листы 2,5 м в списке не повторяем — это тот же лист с выбранным размером сверху.
+    if ((activeFolder as any).sizes) base = base.filter((p: any) => !SIZE_TAIL_RE.test((p.name || '').trim()))
     if (activeFolder.build) {
       base = base.filter(p => !extractRal(p.name))
       if (kfilter) base = base.filter(p => norm(p.name) === norm(kfilter))
@@ -154,6 +161,7 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
     }
     return base.slice(0, 150)
   }, [products, activeFolder, levels, path, thick, kfilter, color, q])
+  const sized = !!(activeFolder as any).sizes && !!size && !norm(q)
 
   // добавить/изменить позицию в выбранном (ключ — финальное имя)
   function upsert(name1c: string, patch: Partial<PickedPos>) {
@@ -179,7 +187,7 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
 
   function done() { onPick(picked); onClose() }
 
-  const colorlessName = (p: any) => activeFolder.build ? itemName({ name: p.name, color }) : p.name
+  const colorlessName = (p: any) => activeFolder.build ? itemName({ name: p.name, color }) : sized ? `${(p.name || '').trim()} ${size}` : p.name
   // Остаток ищем по ИМЕНИ строки: в «Комплектующих» строка — базовый товар, а штуки лежат
   // на собранном варианте с цветом («J - профиль» → «J - профиль 7024»). Нет варианта — остаток базового.
   const stockOf = (p: any, nm: string) => {
@@ -240,7 +248,7 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
         {/* папки */}
         <div style={{ display: 'flex', background: '#fff', borderBottom: '1px solid #e6e2dc', overflowX: 'auto' }}>
           {folders.map(f => { const on = folder === f.key; return (
-            <button key={f.key} onClick={() => { setFolder(f.key); setBuild(null); setPath(f.key === 'vodostok' && gCat ? [gCat] : []); setThick(''); setKfilter(''); setColor('') }} style={{ flexShrink: 0, border: 'none', background: 'none', padding: '11px 14px 8px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, color: on ? PRIMARY : '#6b645b', borderBottom: `3px solid ${on ? PRIMARY : 'transparent'}`, whiteSpace: 'nowrap' }}>{f.label}</button>
+            <button key={f.key} onClick={() => { setFolder(f.key); setBuild(null); setPath(f.key === 'vodostok' && gCat ? [gCat] : []); setThick(''); setKfilter(''); setColor(''); setSize('') }} style={{ flexShrink: 0, border: 'none', background: 'none', padding: '11px 14px 8px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, color: on ? PRIMARY : '#6b645b', borderBottom: `3px solid ${on ? PRIMARY : 'transparent'}`, whiteSpace: 'nowrap' }}>{f.label}</button>
           )})}
         </div>
 
@@ -259,6 +267,14 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
             <span style={{ fontSize: 11.5, color: '#8a8377', fontWeight: 700, flexShrink: 0 }}>толщина:</span>
             <button onClick={() => setThick('')} style={{ flexShrink: 0, border: thick === '' ? 'none' : '1.5px solid #cfd6df', background: thick === '' ? DARK : '#fff', color: thick === '' ? '#fff' : '#5f5952', borderRadius: 20, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: thick === '' ? 800 : 600 }}>все</button>
             {thicks.map(tk => { const on = thick === tk; return <button key={tk} onClick={() => setThick(on ? '' : tk)} style={{ flexShrink: 0, border: on ? 'none' : '1.5px solid #cfd6df', background: on ? '#2a5aaa' : '#fff', color: on ? '#fff' : '#3a4a5f', borderRadius: 20, padding: '6px 13px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, whiteSpace: 'nowrap' }}>{tk}</button> })}
+          </div>
+        )}
+
+        {/* размер листа (Материалы) */}
+        {(activeFolder as any).sizes && !showScheme && (
+          <div style={{ display: 'flex', gap: 6, padding: '7px 10px', background: '#f4f6f8', borderBottom: '1px solid #e6eaef', overflowX: 'auto', alignItems: 'center' }}>
+            <span style={{ fontSize: 11.5, color: '#8a8377', fontWeight: 700, flexShrink: 0 }}>размер:</span>
+            {SHEET_SIZES.map(z => { const on = size === z.key; return <button key={z.label} onClick={() => setSize(z.key)} style={{ flexShrink: 0, border: on ? 'none' : '1.5px solid #cfd6df', background: on ? '#2a5aaa' : '#fff', color: on ? '#fff' : '#3a4a5f', borderRadius: 20, padding: '6px 13px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: on ? 800 : 600, whiteSpace: 'nowrap' }}>{z.label}</button> })}
           </div>
         )}
 
@@ -335,12 +351,13 @@ export default function StoreCatalog({ onPick, onClose, orgId, showStock = true 
           {list.map(p => {
             const izd = activeFolder.build && isIzdelie(p.name)
             const name1c = colorlessName(p)
-            const price = Number(p.priceRetail) || 0
+            // Лист 2,5 м — свой товар: цена его карточки, если заведена; базовую (2 м) не подставляем.
+            const price = sized ? (Number(byName[norm(name1c)]?.priceRetail) || 0) : (Number(p.priceRetail) || 0)
             return (
               <div key={p.id} onClick={e => { if (izd && !build && color) setBuild({ base: p, cm: '', qty: '1' }); else if (!izd) cursorInRow(e.currentTarget) }} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderBottom: '1px solid #f4f1ed', background: (!izd && qtyOf(name1c) > 0) ? '#fdf6f2' : '#fff', cursor: izd ? 'pointer' : 'default', opacity: (activeFolder.build && !color) ? 0.5 : 1 }}>
                 {/* За компьютером имя не растягиваем на всю ширину — иначе кол-во улетает к краю экрана. */}
                 <div style={{ flex: wide ? '0 1 480px' : 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600, color: DARK, lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</div>
+                  <div style={{ fontSize: 14, fontWeight: 600, color: DARK, lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sized ? name1c : p.name}</div>
                   <div style={{ fontSize: 11.5, color: '#a09889', display: 'flex', alignItems: 'center', gap: 7 }}>
                     <span>{izd ? 'выбор см и кол-ва →' : price > 0 ? `${money(price)} ₸/${p.unit || 'шт'}` : 'цена — впишите в чеке'}</span>
                     {!izd && orgId && showStock && <StockTag qty={stockOf(p, name1c)} unit={p.unit || 'шт'} />}
