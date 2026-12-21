@@ -92,7 +92,8 @@ export default function ProcessingCard({ order, contragents, defaultCagId, logis
           <div style={{ width: 170 }}><ContragentPicker contragents={contragents} value="" defaultId={defaultCagId} onPick={c => { if (c?.id) ps.forEach((p: any) => upd(p.id, { supplierId: c.id })) }} placeholder="Поставщик → всем" /></div>
           <button onClick={pullPrices} style={{ border: '1.5px solid #e6c9b8', borderRadius: 7, padding: '5px 12px', background: '#fff8f5', color: '#c0532a', cursor: 'pointer', fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}>💰 Цены</button>
           <Btn onClick={() => onAction(order.id, 'returnToIncoming')}>← Вернуть</Btn>
-          <Btn variant="primary" onClick={send}>ОТПРАВИТЬ В ИСХОДЯЩИЕ →</Btn>
+          {/* Заявку-продажу — только через автозакуп «В закуп» (слово владельца 21.12.2026); закуп — этой кнопкой. */}
+          {order.kind !== 'sale' && <Btn variant="primary" onClick={send}>ОТПРАВИТЬ В ИСХОДЯЩИЕ →</Btn>}
         </div>
       </div>
 
