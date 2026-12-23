@@ -1169,6 +1169,21 @@ export async function addPosition(cardId: string, i: any, actor?: Session | null
   const n = await repo.nextPosSeq(cardId) - 1   // максимум занятых номеров, не количество: после удаления строки count даёт дубль PK
   // Плечо новой позиции: по поставщику. Без поставщика — как у соседей по карточке: в заказе
   // мастера они производственные (leg=1), и новая позиция должна уехать логисту вместе с ними.
+  // ПОЗИЦИЮ ДОБАВИЛ КАБИНЕТ ПРОИЗВОДИТЕЛЯ В ЧУЖУЮ КАРТОЧКУ (слово владельца 23.12.2026: «почему даже чека нету у
+  // листагиба»). Мастер Нипы дописал в закуп головного ЗКП-0045-231226 «J - профиль 7024» и «Нар. угол (пр) 7024» —
+  // строки встали БЕЗ поставщика: на доске логиста они ушли в «ждёт поставщика», а «Закуплено» по куску Нипы их не
+  // брало. Кто дописал из кабинета производителя — тот и поставщик: мост на его орг в книге карточки.
+  if (!i.supplierId && actor?.orgId) {
+    const [ord]: any[] = await repo.getOrder(cardId)
+    if (ord && String(ord.orgId) !== String(actor.orgId)) {
+      const org: any = await refsRepo.orgById(actor.orgId)
+      if (org?.kind === 'producer_seller') {
+        const { contragentByOrgRef } = await import('../repositories/document.repo')
+        const [bridge]: any[] = await contragentByOrgRef(String(ord.orgId), String(actor.orgId))
+        if (bridge?.id) i = { ...i, supplierId: bridge.id }
+      }
+    }
+  }
   let leg = await legForSupplier(i.supplierId ?? null)
   if (!i.supplierId) {
     const siblings = await repo.positionsByCard(cardId)

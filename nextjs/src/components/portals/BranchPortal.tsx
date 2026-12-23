@@ -261,7 +261,9 @@ export default function BranchPortal({ user, viewAs }: { user: { id: string; nam
   // 🏢 Отправлено — карточка ушла к головному (кнопка «К Адал Строй 2») или уже у логиста:
   // этап 'sent', экран — бухгалтерия. Без этой секции карточка пропадала из кабинета совсем,
   // и мастер не видел, что именно он сегодня отгрузил.
-  const sentOut = orders.filter(o => (isProd(o) || isZK(o)) && !o.isCancelled && phase(o) === 'sent' && inDoneDate(o))
+  // Заказ ГОЛОВНОГО (закуп ЗКП/заявка ПР), который мастер сделал и отдал логисту, тоже здесь: после отправки у него
+  // нет строк leg=1 и номер не «ЗК-», и он пропадал из кабинета совсем (ЗКП-0045-231226, 23.12.2026).
+  const sentOut = orders.filter(o => (isProd(o) || isZK(o) || ofHead(o)) && !o.isCancelled && phase(o) === 'sent' && inDoneDate(o))
     .sort(byDone)
   const sold = [...kassaDone, ...sentOut]   // совместимость: пустой экран — когда нет ни работы, ни продаж
   const incoming = orders.filter(o => ['incoming', 'reception'].includes(o.screen) && !o.isCancelled && !isProd(o) && !isZK(o) && !isMyRequest(o))
