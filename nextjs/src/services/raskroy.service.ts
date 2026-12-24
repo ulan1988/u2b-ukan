@@ -92,14 +92,14 @@ async function inboxCards(orgId: string) {
   const cards: any[] = (await orderRepo.listByOrg(orgId)).filter((o: any) => !o.isCancelled && !o.isDraft && !o.linkedDocId
     && o.kind === 'sale' && o.source !== 'cashier' && ['accepted', 'working'].includes(o.prodPhase))
   if (!cards.length) return []
-  const [pos, types, ours, sheets, runs] = await Promise.all([
+  const [pos, types, ours, sheets, runs, stock, claims] = await Promise.all([
     orderRepo.positionsByCards(cards.map(c => c.id)), specWidths(), madeHere(), sheetsForRaskroy(orgId),
-    repo.runsSince(orgId, new Date(Date.now() - 30 * 86400000)),
+    repo.runsSince(orgId, new Date(Date.now() - 30 * 86400000)), repo.finishedStock(orgId), repo.stockClaims(orgId),
   ])
   const decors = Array.from(new Set(sheets.map(s => s.key).filter(k => !/\d{4}/.test(k))))
   const done = new Set(runs.filter((r: any) => !r.undoneAt && r.cardId).map((r: any) => r.cardId + '|' + r.color))
   return cards.map(c => {
-    const groups = new Map<string, { color: string; rows: { name: string; cm: number; qty: number; price: number }[] }>()
+    const groups = new Map<string, { color: string; rows: { posId: string; name: string; cm: number; qty: number; price: number; fromStock: number; inStock: number }[] }>()
     for (const p of pos.filter((x: any) => x.cardId === c.id)) {
       const name = (p.name1c || p.oral || '').trim()
       if (!name || !(Number(p.qty) > 0) || !ours(p.productId, name)) continue
@@ -107,12 +107,53 @@ async function inboxCards(orgId: string) {
       const color = sheetKeyOf(name, decors)
       if (!cm || !color) continue
       const g = groups.get(color) || { color, rows: [] }
-      g.rows.push({ name, cm, qty: Number(p.qty), price: Number(p.price) || 0 })
+      const fromStock = Number((p as any).stockQty) || 0
+      g.rows.push({ posId: p.id, name, cm, qty: Number(p.qty), price: Number(p.price) || 0, fromStock, inStock: freeStock(stock, claims, name, p.id) })
       groups.set(color, g)
     }
     return { id: c.id, from: c.fromName || '', comment: c.comment || '', at: c.createdAt, phase: c.prodPhase,
-      colors: Array.from(groups.values()).map(g => ({ ...g, done: done.has(c.id + '|' + g.color) })) }
+      colors: Array.from(groups.values()).map(g => ({ ...g, done: done.has(c.id + '|' + g.color), allStock: g.rows.every(r => r.fromStock >= r.qty) })) }
   }).filter(c => c.colors.length)
+}
+
+// Свободный готовый товар по имени: остаток склада производителя минус то, что уже отпущено под другие позиции.
+function freeStock(stock: Map<string, number>, claims: { posId: string; k: string; q: number }[], name: string, posId: string) {
+  const k = name.trim().toLowerCase()
+  const taken = claims.filter(c => c.k === k && c.posId !== posId).reduce((s, c) => s + c.q, 0)
+  return Math.max(0, Math.floor((stock.get(k) || 0) - taken))
+}
+
+// ── ИЗ ЗАПАСА (слово владельца 24.12.2026: «отпустить заказ из готового товара из запаса»). Позиция заказа мастеру
+//    закрывается готовым товаром со склада производителя: в позиции помечается, сколько взято из запаса
+//    (`order_positions.stock_qty`), и производство (`produceToBase`) выпускает и режет только остаток. Сам товар уходит
+//    со склада расходной, как обычно. Свободно = остаток склада − отпущенное под другие открытые карточки. ──
+export async function fromStock(orgId: string, i: { cardId: string; posIds: string[]; on: boolean }, actor: Session) {
+  const [card]: any[] = await orderRepo.getOrder(i.cardId)
+  if (!card || card.orgId !== orgId || card.isCancelled) return { ok: false as const, error: 'Карточка не найдена' }
+  if (card.linkedDocId) return { ok: false as const, error: 'По карточке уже есть накладная — товар ушёл' }
+  const { alreadyProduced } = await import('./producer.service')
+  if (await alreadyProduced(i.cardId)) return { ok: false as const, error: 'Мастер уже выпустил эту карточку — из запаса не отпустить' }
+  const { sheetKeyOf, sheetsForRaskroy } = await import('./material.service')
+  const [pos, stock, claims, runs, sheets] = await Promise.all([
+    orderRepo.positionsByCard(i.cardId), repo.finishedStock(orgId), repo.stockClaims(orgId),
+    repo.runsSince(orgId, new Date(Date.now() - 30 * 86400000)), sheetsForRaskroy(orgId),
+  ])
+  const decors = Array.from(new Set(sheets.map(s => s.key).filter(k => !/\d{4}/.test(k))))
+  const cut = new Set(runs.filter((r: any) => !r.undoneAt && r.cardId === i.cardId).map((r: any) => r.color))
+  const done: string[] = [], short: string[] = []
+  for (const p of (pos as any[]).filter(x => i.posIds.includes(x.id))) {
+    const name = (p.name1c || p.oral || '').trim(), qty = Number(p.qty) || 0
+    if (cut.has(sheetKeyOf(name, decors))) return { ok: false as const, error: `«${name}»: этот цвет уже раскроен — сначала отмените раскрой` }
+    if (!i.on) { if (Number(p.stockQty) > 0) { await repo.setStockQty(p.id, 0); done.push(name) } continue }
+    const q = Math.min(qty, freeStock(stock, claims, name, p.id))
+    if (q <= 0) { short.push(name); continue }
+    await repo.setStockQty(p.id, q)
+    claims.push({ cardId: i.cardId, posId: p.id, k: name.toLowerCase(), q })
+    done.push(`${name} — ${q}${q < qty ? ` из ${qty}` : ''} шт`)
+  }
+  if (done.length) await orderRepo.insertHistory({ cardId: i.cardId, action: 'fromStock', userName: actor.name || 'Раскрой',
+    detail: i.on ? `📦 Из запаса: ${done.join('; ')} — производство по ним не нужно` : `↩ Вернули в раскрой (не из запаса): ${done.join('; ')}` })
+  return { ok: true as const, done, short }
 }
 
 // Позиции карточки мастера: «Изделие {цвет} {см} см», цена за см.

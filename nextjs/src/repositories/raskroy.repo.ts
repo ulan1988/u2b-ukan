@@ -1,5 +1,5 @@
 // Кабинет «Приёмка / Раскрой»: журнал раскроев и отложенные остатки. Только Drizzle.
-import { db } from '../lib/db'
+import { db, sqlClient } from '../lib/db'
 import { raskroyRuns, raskroyDeferred, prodSettings } from '../db/schema'
 import { and, eq, desc, isNull, gte, sql } from 'drizzle-orm'
 
@@ -50,3 +50,21 @@ export const costs = async (orgId: string) => {
   const [r] = await db.select().from(prodSettings).where(eq(prodSettings.orgId, orgId)).limit(1)
   return { per2: Number(r?.costPerCm) || 0, per25: Number(r?.costPerCm25) || 0 }
 }
+
+// ── «Из запаса»: готовый товар производителя на его складах и то, что уже отпущено под открытые карточки ──
+// Остаток готового товара по имени (нижний регистр) — сумма движений по складам орг.
+export async function finishedStock(orgId: string): Promise<Map<string, number>> {
+  const rows = await sqlClient`select lower(trim(p.name)) as k, sum(m.qty)::float as q
+    from stock_movements m join products p on p.id = m.product_id join warehouses w on w.id = m.warehouse_id
+    where w.org_id = ${orgId} group by lower(trim(p.name))` as any[]
+  return new Map(rows.map(x => [String(x.k), Number(x.q) || 0]))
+}
+// Отпущено из запаса под карточки орг, по которым ещё нет накладной (товар со склада пока не ушёл).
+export async function stockClaims(orgId: string): Promise<{ cardId: string; posId: string; k: string; q: number }[]> {
+  const rows = await sqlClient`select op.card_id as "cardId", op.id as "posId", lower(trim(coalesce(nullif(op.name1c, ''), op.oral))) as k, op.stock_qty::float as q
+    from order_positions op join orders o on o.id = op.card_id
+    where o.org_id = ${orgId} and o.is_cancelled = false and o.linked_doc_id is null and op.stock_qty > 0` as any[]
+  return rows.map(x => ({ cardId: x.cardId, posId: x.posId, k: String(x.k), q: Number(x.q) || 0 }))
+}
+// Отпустить из запаса / вернуть: stock_qty позиции.
+export const setStockQty = (posId: string, q: number) => sqlClient`update order_positions set stock_qty = ${String(q)} where id = ${posId}`

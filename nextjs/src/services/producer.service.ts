@@ -140,7 +140,7 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
   // «Остатки склад» в кабинете раскроя: эти штуки сделаны из старых кусков — их себестоимость 0.
   const { stockPartsOfCard, stockPartKey } = await import('./raskroy.service')
   const fromStock = await stockPartsOfCard(cardId)
-  let created = 0, skipped = 0
+  let created = 0, skipped = 0, fromStockN = 0
   for (const p of targets) {
     const raw = (p.name1c || p.oral || '').trim()
     const nm = itemName({ name: raw, color: ralOf(raw), cm: p.widthCm })
@@ -156,7 +156,10 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
 
     // Себестоимость ЭТОЙ строки: штуки из старых остатков бесплатные, остальные — по полной. Вся строка из остатков —
     // 0,000001, а не 0: ноль отчёты читают как «цены нет» и подставляют закуп товара. Закуп товара (cost) не меняем.
-    const stockKey = stockPartKey(raw, width), qtyAll = Number(p.qty)
+    // ИЗ ЗАПАСА (кабинет раскроя, слово владельца 24.12.2026): часть позиции закрыта готовым товаром со склада —
+    // выпускаем и режем только остаток (make); товар у позиции проставляется ниже, расходная спишет запас.
+    const make = Number(p.qty) - (Number(p.stockQty) || 0)
+    const stockKey = stockPartKey(raw, width), qtyAll = Math.max(0, make)
     const free = Math.min(qtyAll, fromStock.get(stockKey) || 0)
     if (free > 0) fromStock.set(stockKey, (fromStock.get(stockKey) || 0) - free)
     const lineCost = free > 0 && cost > 0 ? Math.max(0.000001, Math.round(cost * (qtyAll - free) / qtyAll * 100) / 100) : cost
@@ -178,10 +181,16 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
     // их себестоимость живёт в строке заказа (cost_price) и в документе производства.
     if (izd || own > 0) await setProductCost(productId as string, cost)
 
-    outputs.push({ productId, qty: Number(p.qty), price: lineCost || (Number(p.price) || 0), widthCm: own || undefined })
+    if (make <= 0) { fromStockN++; continue }
+    outputs.push({ productId, qty: make, price: lineCost || (Number(p.price) || 0), widthCm: own || undefined })
     // Раскрой (списание листа из «Материалов»): у изделия — свои см, у комплектующего — ширина его типа.
     // Какой лист — по цвету в имени товара (правило владельца 22.11.2026).
-    if (width > 0) made.push({ leg: 1, name1c: nm, oral: nm, widthCm: width, qty: Number(p.qty) })
+    if (width > 0) made.push({ leg: 1, name1c: nm, oral: nm, widthCm: width, qty: make })
+  }
+  // Всё закрыто готовым товаром из запаса — производство не нужно; отметка 'produce', чтобы второй раз не выпускать.
+  if (!outputs.length && fromStockN && !skipped) {
+    await repo.insertHistory({ cardId, action: 'produce', detail: `Из запаса: ${fromStockN} поз. — производство не нужно, товар уйдёт со склада`, userName: actor?.name || 'Система' })
+    return { ok: true as const, number: '', produced: 0, created, skipped, consumed: null }
   }
   if (!outputs.length) return { ok: false as const, error: skipped ? 'Изделие без цвета или длины — укажите РАЛ и см, тогда выпустится товар «Изделие {цвет} {см} см»' : 'Нет изделий для внесения', skipped }
 
@@ -206,7 +215,7 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
     : cutByRaskroy ? ' · лист списан раскроем' : ''
   await repo.insertHistory({
     cardId, action: 'produce',
-    detail: `Внесено в базу: ${outputs.length} изделий${created ? ` (новых товаров: ${created})` : ''}${skipped ? ` · без цвета пропущено: ${skipped}` : ''}${cut} · ${doc.number}`,
+    detail: `Внесено в базу: ${outputs.length} изделий${fromStockN ? ` · из запаса: ${fromStockN} поз.` : ''}${created ? ` (новых товаров: ${created})` : ''}${skipped ? ` · без цвета пропущено: ${skipped}` : ''}${cut} · ${doc.number}`,
     userName: actor?.name || 'Система',
   })
   return { ok: true as const, number: doc.number, produced: outputs.length, created, skipped, consumed }

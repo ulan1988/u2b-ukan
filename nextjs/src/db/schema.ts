@@ -491,6 +491,7 @@ export const orderPositions = pgTable('order_positions', {
   bonusCost: money('bonus_cost').notNull().default('0'),
   bonusAgentId: uuid('bonus_agent_id').references(() => contragents.id),
   widthCm: qtyCol('width_cm'),                             // ширина изделия в см (раскрой у мастера-производителя)
+  stockQty: qtyCol('stock_qty').notNull().default('0'),    // сколько отпущено из готового запаса производителя (кабинет раскроя) — производство делает только qty − stock_qty
   respUserId: uuid('resp_user_id').references(() => users.id),   // логист-ответственный
   supplierId: uuid('supplier_id').references(() => contragents.id), // поставщик (только в закупе)
   // ПОЛУЧАТЕЛЬ СТРОКИ ЗАКУПА: один закуп — один поставщик, а получатели у строк разные

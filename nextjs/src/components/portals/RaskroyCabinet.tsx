@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ContragentPicker from '@/components/ContragentPicker'
 import { RalDot, ralOfSheetKey } from '@/lib/ral'
-import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred } from '@/lib/api/raskroy'
+import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred, raskroyStock } from '@/lib/api/raskroy'
 import {
   SEG_COLORS, fmt, cmOf, settingsOf, solveGroup, mixSheets, sheetViews, withoutPieces,
   type CutItem, type CutPattern, type CutSettings,
@@ -151,6 +151,11 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const [sending, setSending] = useState(false)
   const keyRef = useRef('')
   const [defOpen, setDefOpen] = useState<string | null>(null)
+  // «Заказы на раскрой» сворачиваются кнопкой, выбор помнится на устройстве; карточки внутри — тоже по нажатию.
+  const [inboxOpen, setInboxOpen] = useState(true)
+  const [cardOpen, setCardOpen] = useState<Record<string, boolean>>({})
+  useEffect(() => { try { if (localStorage.getItem('u2b_rsk_inbox') === '0') setInboxOpen(false) } catch {} }, [])
+  function toggleInbox() { setInboxOpen(v => { try { localStorage.setItem('u2b_rsk_inbox', v ? '0' : '1') } catch {}; return !v }) }
   const [defAlloc, setDefAlloc] = useState<Record<string, Alloc[]>>({})
   const [defName, setDefName] = useState<Record<string, string>>({})
   const [tktOpen, setTktOpen] = useState<string | null>(null)
@@ -358,6 +363,20 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
     resetPlan(); warn(''); window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  // Из запаса: позиция заказа закрывается готовым товаром со склада Нипы (или возвращается в раскрой).
+  async function stockGo(cardId: string, posIds: string[], on: boolean) {
+    if (busy.current) return; busy.current = true; setSending(true)
+    try {
+      const res = await raskroyStock({ cardId, posIds, on, workerId: worker?.id })
+      if (!res.ok) { warn(res.error || 'Не удалось'); return }
+      const d: any = res.data || {}
+      warn(d.short?.length ? `В запасе нет: ${d.short.join(', ')}` : '')
+      if (d.done?.length) flash(on ? `📦 Из запаса: ${d.done.join('; ')}` : `↩ Снова в раскрой: ${d.done.join('; ')}`)
+      if (active?.cardId === cardId) { setActive(null); clearAll() }
+      await load()
+    } finally { busy.current = false; setSending(false) }
+  }
+
   async function defGo(d: any, mode: 'stock' | 'sale') {
     const alloc = defAlloc[d.id] || []
     if (!alloc.length) { warn(`Отложенный ${cmOf(d.cm * 10)} см: сначала выберите изделие.`); return }
@@ -452,15 +471,39 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
         {/* Заказы на раскрой — карточки, которые мастер принял */}
         <div className="rsk-card">
-          <div className="rsk-dhd"><b>Заказы на раскрой</b>{inbox.length ? <span className="rsk-dcnt">{inbox.length}</span> : <span style={{ color: '#64748b', fontSize: 13 }}>нет — придут, когда мастер нажмёт «Принял»</span>}</div>
-          {inbox.map(c => <div key={c.id} style={{ marginTop: 8 }}>
-            <div><b>{c.id}</b> · от {c.from || '—'}</div>
-            {c.colors.map((g: any) => <div key={g.color} className="rsk-ogrp">
-              <div><RalTag k={g.color} /> · {g.rows.length} поз.<small>{g.rows.map((p: any) => p.name + ' — ' + p.qty + ' шт').join(' · ')}</small></div>
-              {g.done ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>раскроено</span>
-                : <button type="button" className="rsk-small" onClick={() => takeCard(c, g)}>{active?.cardId === c.id && active.color === g.color ? 'В работе' : 'Взять в раскрой'}</button>}
-            </div>)}
-          </div>)}
+          <button type="button" className="rsk-dhd rsk-fold" onClick={() => toggleInbox()} disabled={!inbox.length}>
+            <b>Заказы на раскрой</b>
+            {inbox.length ? <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span className="rsk-dcnt">{inbox.length}</span><span className="rsk-foldlbl">{inboxOpen ? 'свернуть ▴' : 'показать ▾'}</span></span>
+              : <span style={{ color: '#64748b', fontSize: 13 }}>нет — придут, когда мастер нажмёт «Принял»</span>}
+          </button>
+          {inboxOpen && inbox.map(c => { const open = inbox.length === 1 || cardOpen[c.id]; const nPos = c.colors.reduce((s: number, g: any) => s + g.rows.length, 0)
+            return <div key={c.id} style={{ marginTop: 8 }}>
+            <button type="button" className="rsk-fold rsk-cardhd" onClick={() => setCardOpen(o => ({ ...o, [c.id]: !open }))}>
+              <span><b>{c.id}</b> · от {c.from || '—'}{!open && <small style={{ display: 'block', color: '#94a3b8', fontSize: 12.5, fontWeight: 500 }}>{c.colors.map((g: any) => ralLabel(g.color)).join(' · ')} · {nPos} поз.</small>}</span>
+              {inbox.length > 1 && <span className="rsk-foldlbl">{open ? '▴' : '▾'}</span>}
+            </button>
+            {open && c.colors.map((g: any) => { const toCut = g.rows.filter((p: any) => p.qty - p.fromStock > 0)
+              const canAll = !g.done && g.rows.some((p: any) => p.fromStock < p.qty && p.inStock > 0)
+              return <div key={g.color} className="rsk-ogrp" style={{ display: 'block' }}>
+              <div className="rsk-ghd">
+                <span><RalTag k={g.color} /> · {g.rows.length} поз.</span>
+                {g.done ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>раскроено</span>
+                  : g.allStock ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>📦 всё из запаса</span>
+                  : <button type="button" className="rsk-small" onClick={() => takeCard(c, { ...g, rows: toCut.map((p: any) => ({ ...p, qty: p.qty - p.fromStock })) })}>{active?.cardId === c.id && active.color === g.color ? 'В работе' : 'Взять в раскрой'}</button>}
+              </div>
+              {g.rows.map((p: any) => { const rest = p.qty - p.fromStock
+                return <div key={p.posId} className="rsk-prow">
+                  <span className="rsk-pname">{p.name} — <b>{p.qty} шт</b>
+                    <small>{p.fromStock > 0 ? <span style={{ color: '#4ade80' }}>📦 из запаса {p.fromStock}{rest > 0 ? ` · резать ${rest}` : ''}</span>
+                      : p.inStock > 0 ? <span>в запасе {p.inStock}</span> : <span style={{ color: '#64748b' }}>в запасе нет</span>}</small></span>
+                  {!g.done && (p.fromStock > 0
+                    ? <button type="button" className="rsk-small" onClick={() => stockGo(c.id, [p.posId], false)}>↩ резать</button>
+                    : p.inStock > 0 && <button type="button" className="rsk-small rsk-stockbtn" onClick={() => stockGo(c.id, [p.posId], true)}>📦 из запаса</button>)}
+                </div> })}
+              {canAll && g.rows.filter((p: any) => p.fromStock < p.qty && p.inStock > 0).length > 1 &&
+                <button type="button" className="rsk-small rsk-stockbtn" style={{ width: '100%', marginTop: 6 }} onClick={() => stockGo(c.id, g.rows.filter((p: any) => p.fromStock < p.qty && p.inStock > 0).map((p: any) => p.posId), true)}>📦 Всё, что есть в запасе</button>}
+            </div> })}
+          </div> })}
         </div>
 
         {active && <div className="rsk-act">✂ В работе заказ <b>{active.cardId}</b> · {active.from} · цвет {ralLabel(active.color)} — новая карточка не заводится, лист спишет раскрой
@@ -773,10 +816,19 @@ const CSS = `
 .rsk-note{font-size:12px;color:#94a3b8;margin:4px 0;line-height:1.4}
 .rsk-dhd{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .rsk-dhd b{font-size:15px}
+.rsk-fold{width:100%;border:none;background:none;padding:0;color:inherit;font-family:inherit;cursor:pointer;text-align:left}
+.rsk-fold:disabled{cursor:default}
+.rsk-cardhd{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px;padding:4px 0}
+.rsk-foldlbl{font-size:13px;font-weight:700;color:#38bdf8;white-space:nowrap}
 .rsk-dcnt{background:#f59e0b;color:#0f172a;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:800}
 .rsk-ditem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #334155}
 .rsk-ditem small,.rsk-ogrp small{display:block;color:#64748b;font-size:11px;margin-top:2px}
 .rsk-ogrp{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#0f172a;border-radius:10px;padding:8px 10px;margin-top:6px}
+.rsk-ghd{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.rsk-prow{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid #1e293b;padding:6px 0 2px;margin-top:6px;font-size:13.5px}
+.rsk-pname{overflow-wrap:anywhere}
+.rsk-pname small{display:block;font-size:12px;color:#94a3b8;margin-top:1px}
+.rsk-stockbtn{background:#14532d;color:#bbf7d0}
 .rsk-small{border:none;background:#334155;color:#e2e8f0;border-radius:9px;padding:8px 12px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap}
 .rsk-act{background:#1e3a8a;border:1px solid #3b82f6;color:#dbeafe;border-radius:12px;padding:10px 12px;font-size:13px;margin-bottom:12px;display:flex;justify-content:space-between;gap:8px;align-items:center}
 .rsk-tog{height:44px;border:2px solid #334155;background:#0f172a;color:#cbd5e1;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;width:100%}

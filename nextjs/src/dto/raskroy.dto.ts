@@ -29,6 +29,14 @@ export const raskroyLaunchSchema = z.object({
   workerId: z.string().uuid().optional(),           // кто за раскроем — сотрудник производителя (выбрал себя на входе)
 })
 
+// Из запаса: позиции карточки мастера закрываются готовым товаром со склада (on) или возвращаются в раскрой (off).
+export const raskroyStockSchema = z.object({
+  cardId: z.string().min(1),
+  posIds: z.array(z.string().min(1)).min(1),
+  on: z.boolean(),
+  workerId: z.string().uuid().optional(),
+})
+
 // Обработать отложенный остаток: в запас деталей или в продажу (своя карточка мастеру).
 export const raskroyDeferredSchema = z.object({
   id: z.string().uuid(),
