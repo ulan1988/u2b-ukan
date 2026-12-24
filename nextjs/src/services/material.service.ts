@@ -183,7 +183,7 @@ export async function takeSheetsExact(orgId: string, key: string, size: string, 
   const pieces = (await sheetPieces(orgId)).filter(p => p.key === key && p.size === size && p.qty > 0)
   const have = pieces.reduce((a, p) => a + p.qty, 0)
   if (count <= 0) return { ok: true as const, taken: [] as { id: string; qty: number }[], have }
-  if (have < count) return { ok: false as const, error: `Листов ${key} ${size === '2.5' ? '1,25×2,5' : '1,25×2'} м не хватает: на складе ${have}, нужно ${count}`, have }
+  if (have < count) return { ok: false as const, error: `Листов ${(await import('../lib/ral')).ralOfSheetKey(key).label || key} ${size === '2.5' ? '1,25×2,5' : '1,25×2'} м не хватает: на складе ${have}, нужно ${count}`, have }
   const taken: { id: string; qty: number }[] = []
   let need = count
   for (const p of pieces) {

@@ -10,6 +10,9 @@ import * as orderRepo from '../repositories/order.repo'
 import * as refsRepo from '../repositories/refs.repo'
 import { today } from '../lib/num'
 import { itemName } from '../lib/itemName'
+import { ralOfSheetKey } from '../lib/ral'
+// цвет в имени изделия — по нашей палитре («7024М»), а не служебный ключ склада («7024 матовый»)
+const nameColor = (key: string) => ralOfSheetKey(key).label || key
 import type { raskroyLaunchSchema, raskroyDeferredSchema } from '../dto/raskroy.dto'
 
 type Launch = z.infer<typeof raskroyLaunchSchema>
@@ -92,11 +95,11 @@ async function inboxCards(orgId: string) {
 // Позиции карточки мастера: «Изделие {цвет} {см} см», цена за см.
 // price строки — цена за 1 см (вписанная руками цена штуки уже пересчитана экраном), иначе общая цена за см.
 const izdPositions = (color: string, rows: { cm: number; qty: number; price?: number }[], perCm: number) =>
-  rows.map(r => { const n = itemName({ name: 'Изделие', color, cm: r.cm }); return { name1c: n, oral: n, qty: r.qty, unit: 'шт', price: r.price != null ? r.price : perCm, widthCm: r.cm, payment: '' } })
+  rows.map(r => { const n = itemName({ name: 'Изделие', color: nameColor(color), cm: r.cm }); return { name1c: n, oral: n, qty: r.qty, unit: 'шт', price: r.price != null ? r.price : perCm, widthCm: r.cm, payment: '' } })
 const itemPositions = (color: string, items: { name: string; cm: number; qty: number }[], perCm: number) =>
   items.map(it => {
     const izd = /^изделие/i.test(it.name)
-    const n = izd ? itemName({ name: 'Изделие', color, cm: it.cm }) : itemName({ name: it.name, color })
+    const n = izd ? itemName({ name: 'Изделие', color: nameColor(color), cm: it.cm }) : itemName({ name: it.name, color: nameColor(color) })
     // у изделия цена за см, у детали — за штуку (см × ₸/см)
     return { name1c: n, oral: n, qty: it.qty, unit: 'шт', price: izd ? perCm : Math.round(it.cm * perCm * 100) / 100, widthCm: izd ? it.cm : undefined, payment: '' }
   })
@@ -145,7 +148,7 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
   let prodDocId: string | null = null, prodNumber = ''
   if (i.toStock.length) {
     const { produceToStock } = await import('./producer.service')
-    const res: any = await produceToStock(orgId, i.toStock.map(t => ({ name: t.name, color: i.color, cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })), actor, d,
+    const res: any = await produceToStock(orgId, i.toStock.map(t => ({ name: t.name, color: nameColor(i.color), cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })), actor, d,
       { noCut: true, comment: `Производство на запас · из остатков раскроя ${number}` })
     if (res?.ok === false) {
       if (createdCard && cardId) { const { deleteOrder } = await import('./order.service'); await deleteOrder(cardId, actor) }
@@ -203,7 +206,7 @@ export async function processDeferred(orgId: string, i: DeferredIn, actor: Sessi
   try {
     if (i.mode === 'stock') {
       const { produceToStock } = await import('./producer.service')
-      const res: any = await produceToStock(orgId, i.items.map(t => ({ name: t.name, color: d.color, cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })), actor, today(),
+      const res: any = await produceToStock(orgId, i.items.map(t => ({ name: t.name, color: nameColor(d.color), cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })), actor, today(),
         { noCut: true, comment: 'Производство на запас · из отложенного остатка раскроя' })
       if (res?.ok === false) throw new Error(res.error)
       await repo.setDeferredDone(i.id, 'stock', res.number || '', { items: i.items, docId: res.docId, waste: width - used })

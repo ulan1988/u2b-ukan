@@ -6,6 +6,7 @@
 // спишется), изделия из остатков — в запас, отложенное — в «Отложенные остатки». Отмена в журнале дня отыгрывает всё.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ContragentPicker from '@/components/ContragentPicker'
+import { RalDot, ralOfSheetKey } from '@/lib/ral'
 import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred } from '@/lib/api/raskroy'
 import {
   SEG_COLORS, fmt, cmOf, settingsOf, solveGroup, mixSheets, sheetViews,
@@ -28,6 +29,9 @@ const rFree = (r: { w: number; alloc: Alloc[] }) => r.w - sum(r.alloc.map(a => a
 const rDone = (r: Rem) => r.keep || r.alloc.length > 0
 const rng = (ks: number[]) => { const o: string[] = []; let a = ks[0], b = ks[0]; for (let i = 1; i <= ks.length; i++) { if (ks[i] === b + 1) { b = ks[i]; continue } o.push(a === b ? String(a + 1) : `${a + 1}–${b + 1}`); a = b = ks[i] } return o.join(', ') }
 const grp = (ws: number[]) => { const m: Record<number, number> = {}; ws.forEach(w => m[w] = (m[w] || 0) + 1); return Object.entries(m).sort((a, b) => +b[0] - +a[0]).map(([w, n]) => cmOf(+w) + (n > 1 ? ' ×' + n : '')).join(', ') }
+// Цвет листа по нашей палитре RAL: образец + код («7024М»), для декора — его название.
+const ralLabel = (key: string) => ralOfSheetKey(key).label || key
+function RalTag({ k, name }: { k: string; name?: boolean }) { const r = ralOfSheetKey(k); return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><RalDot code={r.code} size={14} /><b>{r.label || k}</b>{name && r.name && r.code !== 'decor' ? <small>{r.name}</small> : null}</span> }
 const nowTxt = () => { const d = new Date(); return { date: d.toLocaleDateString('ru-RU'), time: d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) } }
 
 // Сочетания разных деталей с меньшим остатком (слово владельца: «перемешка»), до 3 вариантов.
@@ -136,7 +140,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const remRef = useRef<HTMLDivElement>(null)
 
   const sheets: { key: string; size: string; qty: number }[] = S?.sheets || []
-  const colors = useMemo(() => { const m = new Map<string, number>(); sheets.forEach(s => m.set(s.key, (m.get(s.key) || 0) + s.qty)); return Array.from(m.entries()).sort((a, b) => b[1] - a[1]) }, [sheets])
+  const colors = useMemo(() => { const m = new Map<string, number>(); sheets.forEach(s => m.set(s.key, (m.get(s.key) || 0) + s.qty)); return Array.from(m.entries()).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]) }, [sheets])
   const stockOf = (c: string, z: string) => sheets.find(s => s.key === c && s.size === z)?.qty || 0
   useEffect(() => { if (!color && colors.length) setColor(colors[0][0]) }, [colors, color])
   const std: Std[] = useMemo(() => (S?.standards || []).map((t: any) => ({ name: t.name, w: Math.round(Number(t.cm) * 10) })), [S])
@@ -257,7 +261,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
     if (!active && retail && !comment.trim()) { warn('Розничный клиент: впишите имя в комментарий.'); return }
     if (!active && !retail && !contactId) { warn('Выберите клиента или нажмите «Розничный».'); return }
     const have = stockOf(color, size)
-    if (have < view.length) { warn(`Листов ${color} ${SZ[size]} не хватает: на складе ${have}, нужно ${view.length}.`); return }
+    if (have < view.length) { warn(`Листов ${ralLabel(color)} ${SZ[size]} не хватает: на складе ${have}, нужно ${view.length}.`); return }
     if (stage === 'cut' && rl.length) { warn(''); setStage('rem'); setTimeout(() => remRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); return }
     const bad = rl.find(r => !rDone(r))
     if (bad) { warn(`Обработайте остаток: ${bad.cnt > 1 ? 'Листы ' + rng(bad.ks) : 'Лист ' + (bad.ks[0] + 1)} · ${cmOf(bad.w)} см — изделие или «В отложенные».`); remRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return }
@@ -274,7 +278,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
       const toStockMap = new Map<string, { name: string; cm: number; qty: number }>()
       ro.made.forEach(m => { const k = m.name + '|' + m.w; const x = toStockMap.get(k); if (x) x.qty += m.n; else toStockMap.set(k, { name: m.name, cm: m.w / 10, qty: m.n }) })
       const defMap = new Map<number, number>(); ro.keptW.forEach(w => defMap.set(w, (defMap.get(w) || 0) + 1))
-      const tkt = { who: who(), date: t.date, time: t.time, color, size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW }
+      const tkt = { who: who(), date: t.date, time: t.time, color: ralLabel(color), size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW }
       const res = await raskroyLaunch({
         color, size, sheets: view.length, cardId: active?.cardId,
         contactId: !active && !retail ? contactId : undefined,
@@ -293,7 +297,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   }
 
   function takeCard(c: any, g: any) {
-    if (!stockOf(g.color, '2') && !stockOf(g.color, '2.5')) { warn(`Листов цвета ${g.color} на складе нет.`); return }
+    if (!stockOf(g.color, '2') && !stockOf(g.color, '2.5')) { warn(`Листов цвета ${ralLabel(g.color)} на складе нет.`); return }
     setActive({ cardId: c.id, color: g.color, from: c.from || c.id }); setColor(g.color); setSize(stockOf(g.color, '2') ? '2' : '2.5'); setComment('')
     setRows(g.rows.map((p: any) => { const izd = /^изделие/i.test(p.name); const piece = izd ? p.price * p.cm : p.price
       return { id: ++seqRef.current, cm: String(p.cm), qty: String(p.qty), price: piece > 0 ? String(Math.round(piece)) : '', manual: piece > 0, name: p.name } }))
@@ -349,7 +353,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           {deferred.length > 0 && <div className="rsk-note">Обработайте до конца дня: в запас деталей или в продажу. Остаётся только отход.</div>}
           {deferred.map(d => { const open = defOpen === d.id, alloc = defAlloc[d.id] || [], r = { w: Math.round(d.cm * 10), cnt: d.qty, alloc }, free = rFree(r)
             return <div key={d.id}>
-              <div className="rsk-ditem"><div><b>{d.color} · {cmOf(d.cm * 10)} см{d.qty > 1 ? ' × ' + d.qty : ''}</b><small>{SZ[d.size]} · {new Date(d.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div>
+              <div className="rsk-ditem"><div><b>{ralLabel(d.color)} · {cmOf(d.cm * 10)} см{d.qty > 1 ? ' × ' + d.qty : ''}</b><small>{SZ[d.size]} · {new Date(d.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div>
                 <button type="button" className="rsk-small" onClick={() => setDefOpen(open ? null : d.id)}>{open ? 'Свернуть' : 'Обработать'}</button></div>
               {open && <div className={'rsk-rcard' + (alloc.length ? ' ok' : '')}>
                 <RemEditor r={r} std={std} onWarn={warn} onChange={a => setDefAlloc(x => ({ ...x, [d.id]: a }))} />
@@ -369,14 +373,14 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           {inbox.map(c => <div key={c.id} style={{ marginTop: 8 }}>
             <div><b>{c.id}</b> · от {c.from || '—'}</div>
             {c.colors.map((g: any) => <div key={g.color} className="rsk-ogrp">
-              <div><b>{g.color}</b> · {g.rows.length} поз.<small>{g.rows.map((p: any) => p.name + ' — ' + p.qty + ' шт').join(' · ')}</small></div>
+              <div><RalTag k={g.color} /> · {g.rows.length} поз.<small>{g.rows.map((p: any) => p.name + ' — ' + p.qty + ' шт').join(' · ')}</small></div>
               {g.done ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>раскроено</span>
                 : <button type="button" className="rsk-small" onClick={() => takeCard(c, g)}>{active?.cardId === c.id && active.color === g.color ? 'В работе' : 'Взять в раскрой'}</button>}
             </div>)}
           </div>)}
         </div>
 
-        {active && <div className="rsk-act">✂ В работе заказ <b>{active.cardId}</b> · {active.from} · цвет {active.color} — новая карточка не заводится, лист спишет раскрой
+        {active && <div className="rsk-act">✂ В работе заказ <b>{active.cardId}</b> · {active.from} · цвет {ralLabel(active.color)} — новая карточка не заводится, лист спишет раскрой
           <button type="button" className="rsk-small" onClick={() => { setActive(null); clearAll() }}>Снять</button></div>}
 
         {/* 1. Клиент + цена за см */}
@@ -398,7 +402,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         {/* 2. Цвет и 3. Размер листа */}
         <div className="rsk-card">
           <div className="rsk-stitle">2. Цвет листа</div>
-          <div className="rsk-chips">{colors.map(([k, n]) => <button key={k} type="button" className={'rsk-chip' + (k === color ? ' on' : '')} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}>{k} <small>{n} л.</small></button>)}
+          <div className="rsk-chips">{colors.map(([k, n]) => <button key={k} type="button" className={'rsk-chip' + (k === color ? ' on' : '')} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalTag k={k} name /> <small>{n} л.</small></button>)}
             {S && !colors.length && <span className="rsk-note">на складе Нипы листов нет</span>}</div>
           <div className="rsk-stitle" style={{ marginTop: 12 }}>3. Размер листа</div>
           <div className="rsk-half">{(['2', '2.5'] as const).map(z => <button key={z} type="button" className={'rsk-tog' + (z === size ? ' on' : '')} onClick={() => { setSize(z); resetPlan() }}>{SZ[z]}{z === '2' ? ' · стандарт' : ''} <small style={{ color: '#64748b' }}>{stockOf(color, z)} л.</small></button>)}</div>
@@ -447,7 +451,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         {plan && view && totals && (
           <div ref={cutRef}>
             <div className="rsk-tcard">
-              <div className="hd">{plan.title} · {color} · {SZ[size]}</div>
+              <div className="hd">{plan.title} · {ralLabel(color)} · {SZ[size]}</div>
               <div className="rsk-tgrid" style={{ gridTemplateColumns: `repeat(${plan.adjust ? 4 : 3},1fr)` }}>
                 <div><div className="lbl">Листов ({cmOf(totals.SL)} см)</div><div className="val">{totals.n}</div></div>
                 <div><div className="lbl">В ноль</div><div className="val">{totals.zero}</div></div>
@@ -525,8 +529,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
             {!ask && <button className="rsk-btn rsk-order" onClick={onAccept}>{stage === 'cut' && rl.length ? 'Далее — обработать остатки' : '🚀 Запустить'}</button>}
             {ask && <div className="rsk-confirm">
               <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8 }}>Запустить раскрой?</div>
-              <div className="rsk-ln"><span>Листы {color} · {SZ[size]}</span><b className="neg">−{view.length} (останется {stockOf(color, size) - view.length})</b></div>
-              {ro?.made.map((m, i) => <div key={i} className="rsk-ln"><span>В запас: {m.name} {color}{m.custom || /^изделие/i.test(m.name) ? ' ' + cmOf(m.w) + ' см' : ''}</span><b className="pos">+{m.n} шт</b></div>)}
+              <div className="rsk-ln"><span>Листы {ralLabel(color)} · {SZ[size]}</span><b className="neg">−{view.length} (останется {stockOf(color, size) - view.length})</b></div>
+              {ro?.made.map((m, i) => <div key={i} className="rsk-ln"><span>В запас: {m.name} {ralLabel(color)}{m.custom || /^изделие/i.test(m.name) ? ' ' + cmOf(m.w) + ' см' : ''}</span><b className="pos">+{m.n} шт</b></div>)}
               {ro && ro.keptW.length > 0 && <div className="rsk-ln"><span>В отложенные — обработать сегодня</span><b className="pos">{grp(ro.keptW)} см</b></div>}
               {ro && ro.scrapRem > 0 && <div className="rsk-ln"><span>Списание из остатков</span><b>{cmOf(ro.scrapRem)} см</b></div>}
               {trash.length > 0 && <div className="rsk-ln"><span>В мусор (меньше 4 см)</span><b>{grp(trash)} см</b></div>}
@@ -546,7 +550,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           <div className="rsk-dhd"><b>Запущено сегодня</b><span className="rsk-dcnt">{runs.filter(r => !r.undone).length}</span></div>
           {!runs.length && <div className="rsk-note">Пока ничего — нажмите «Запустить» выше</div>}
           {runs.map(r => <div key={r.id} style={{ marginTop: 8, opacity: r.undone ? 0.5 : 1 }}>
-            <div className="rsk-ditem"><div><b>{r.number}</b> · {new Date(r.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} · {r.color} · {SZ[r.size]} · листов {r.sheets}
+            <div className="rsk-ditem"><div><b>{r.number}</b> · {new Date(r.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} · {ralLabel(r.color)} · {SZ[r.size]} · листов {r.sheets}
               <small>{r.cardId ? 'заказ ' + r.cardId : 'без заказа'}{r.plan?.prodNumber ? ' · в запас ' + r.plan.prodNumber : ''} · {r.by}{r.undone ? ' · ОТМЕНЁН' : ''}</small></div>
               {r.plan?.tkt && <button type="button" className="rsk-small" onClick={() => setTktOpen(tktOpen === r.id ? null : r.id)}>{tktOpen === r.id ? 'Скрыть' : 'Чеки'}</button>}</div>
             {tktOpen === r.id && r.plan?.tkt && <div className="rsk-tkts" data-id={r.id}><SaleTicket t={r.plan.tkt} no={r.number} /><ProdTicket t={r.plan.tkt} no={r.number} /></div>}

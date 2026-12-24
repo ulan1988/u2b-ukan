@@ -59,3 +59,19 @@ export function RalDot({ code, size = 16, title }: { code?: string; size?: numbe
   const w = Math.round(size * 1.7)
   return <span title={title || c.name} style={{ width: w, height: size, borderRadius: Math.max(3, Math.round(size * 0.28)), display: 'inline-block', flexShrink: 0, background: c.bg || c.hex, boxShadow: 'inset 0 0 0 1.5px rgba(0,0,0,.28)' }} />
 }
+
+// Ключ листа со склада материала («7024 матовый», «9003», «3d дуб») → цвет нашей палитры: код («7024М»),
+// подпись для экрана и для имени изделия («Изделие 7024М 26 см» — как в каталоге). Декор без RAL — 'decor',
+// подпись — название декора со склада.
+export function ralOfSheetKey(key: string): { code: string; label: string; name: string } {
+  const k = (key || '').trim()
+  const m = k.match(/^(\d{4})(\s*(матовый|мат|м))?$/i)
+  if (m) {
+    const code = m[2] ? m[1] + 'М' : m[1]
+    const c = RAL_BY_CODE[code] || RAL_BY_CODE[m[1]]
+    return { code: c ? c.code : '', label: code, name: c?.name || '' }
+  }
+  const decor = /(дуб|дерев|3d)/i.test(k)
+  const label = k ? k.charAt(0).toUpperCase() + k.slice(1) : ''
+  return { code: decor ? 'decor' : '', label, name: decor ? 'Дерево' : '' }
+}
