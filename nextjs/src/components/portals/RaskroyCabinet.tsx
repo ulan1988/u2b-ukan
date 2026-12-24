@@ -100,6 +100,22 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   async function load() { const d = await raskroyState(); if (d && !d.error) { setS(d); setLoadErr('') } else setLoadErr(d?.error || 'Не удалось загрузить склад листов') }
   useEffect(() => { load() }, [])
 
+  // ── кто за раскроем: зашёл по ссылке — выбирает себя из работников Нипы, выбор помнится на устройстве ──
+  const [worker, setWorker] = useState<{ id: string; name: string } | null>(null)
+  const [pickWorker, setPickWorker] = useState(false)
+  const workerKey = S?.orgId ? `u2b_rsk_worker_${S.orgId}` : ''
+  useEffect(() => {
+    if (!workerKey || !S) return
+    let saved: any = null
+    try { saved = JSON.parse(localStorage.getItem(workerKey) || 'null') } catch {}
+    const ok = saved && (S.staff || []).find((e: any) => e.id === saved.id)
+    if (ok) setWorker({ id: ok.id, name: ok.name }); else { setWorker(null); setPickWorker(true) }
+  }, [workerKey, S])
+  function chooseWorker(e: { id: string; name: string }) {
+    setWorker(e); setPickWorker(false)
+    try { localStorage.setItem(workerKey, JSON.stringify(e)) } catch {}
+  }
+
   // ── 1. клиент ──
   const [retail, setRetail] = useState(true)
   const [contactId, setContactId] = useState('')
@@ -278,7 +294,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
       const toStockMap = new Map<string, { name: string; cm: number; qty: number }>()
       ro.made.forEach(m => { const k = m.name + '|' + m.w; const x = toStockMap.get(k); if (x) x.qty += m.n; else toStockMap.set(k, { name: m.name, cm: m.w / 10, qty: m.n }) })
       const defMap = new Map<number, number>(); ro.keptW.forEach(w => defMap.set(w, (defMap.get(w) || 0) + 1))
-      const tkt = { who: who(), date: t.date, time: t.time, color: ralLabel(color), size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW }
+      const tkt = { who: who(), cutter: worker?.name || '', date: t.date, time: t.time, color: ralLabel(color), size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW }
       const res = await raskroyLaunch({
         color, size, sheets: view.length, cardId: active?.cardId,
         contactId: !active && !retail ? contactId : undefined,
@@ -286,7 +302,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         comment: active || retail ? '' : comment.trim(), pricePerCm: perCmN, payment: pay,
         rows: lines.map(l => ({ cm: l.cm, qty: l.q, price: Math.round(l.price / l.cm * 1e6) / 1e6 })),
         toStock: Array.from(toStockMap.values()), deferred: Array.from(defMap.entries()).map(([w, n]) => ({ cm: w / 10, qty: n })),
-        plan: { tkt }, clientKey: keyRef.current,
+        plan: { tkt }, clientKey: keyRef.current, workerId: worker?.id,
       })
       if (!res.ok) { warn(res.error || 'Не удалось запустить'); setAsk(false); return }
       keyRef.current = ''
@@ -311,7 +327,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
     if (mode === 'sale' && !name) { warn('Для продажи впишите клиента.'); return }
     if (busy.current) return; busy.current = true; setSending(true)
     try {
-      const res = await raskroyDeferred({ id: d.id, mode, items: alloc.map(a => ({ name: a.name, cm: a.w / 10, qty: a.n * d.qty })), clientName: name, pricePerCm: perCmN, payment: pay })
+      const res = await raskroyDeferred({ id: d.id, mode, items: alloc.map(a => ({ name: a.name, cm: a.w / 10, qty: a.n * d.qty })), clientName: name, pricePerCm: perCmN, payment: pay, workerId: worker?.id })
       if (!res.ok) { warn(res.error || 'Не удалось'); return }
       warn(''); flash(mode === 'stock' ? `✓ В запас деталей · ${res.data.ref}` : `✓ В продажу · заказ мастеру ${res.data.ref}`)
       setDefOpen(null); await load()
@@ -320,7 +336,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
   async function doUndo(id: string) {
     if (busy.current) return; busy.current = true; setSending(true)
-    try { const res = await raskroyUndo(id); setUndoAsk(null); if (!res.ok) { warn(res.error || 'Не удалось отменить'); return } flash(`↩ ${res.data.number} отменён — листы вернулись на склад`); await load() }
+    try { const res = await raskroyUndo(id, worker?.id); setUndoAsk(null); if (!res.ok) { warn(res.error || 'Не удалось отменить'); return } flash(`↩ ${res.data.number} отменён — листы вернулись на склад`); await load() }
     finally { busy.current = false; setSending(false) }
   }
 
@@ -334,13 +350,42 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const deferred: any[] = S?.deferred || []
   const inbox: any[] = S?.inbox || []
   const runs: any[] = S?.runs || []
+  const staff: any[] = S?.staff || []
+
+  // Экран «Кто за раскроем?»: пока работник не выбран, раскрой не открывается — его имя уходит в раскрой и карточку.
+  if (S && (pickWorker || (!worker && staff.length > 0))) {
+    return (
+      <div className="rsk-body">
+        <style dangerouslySetInnerHTML={{ __html: CSS }} />
+        <div className="rsk-app" style={{ maxWidth: 520 }}>
+          <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
+          <div className="rsk-subtitle" style={{ fontSize: 17, color: '#e2e8f0', fontWeight: 800 }}>Кто за раскроем?</div>
+          {staff.length === 0 && <div className="rsk-card" style={{ textAlign: 'center', color: '#94a3b8' }}>Работники Нипы ещё не заведены — добавьте их в админке (Сотрудники).</div>}
+          {staff.map((e: any) => {
+            const on = worker?.id === e.id
+            return (
+              <button key={e.id} onClick={() => chooseWorker({ id: e.id, name: e.name })} className="rsk-btn"
+                style={{ height: 'auto', padding: '18px 16px', justifyContent: 'flex-start', fontSize: 19, background: on ? '#2563eb' : '#1e293b', color: '#fff', border: on ? 'none' : '1.5px solid #334155' }}>
+                <span style={{ fontSize: 22 }}>👤</span>
+                <span style={{ flex: 1, textAlign: 'left' }}>{e.name}</span>
+                {e.position && <span style={{ fontSize: 12.5, fontWeight: 600, color: on ? '#dbeafe' : '#94a3b8' }}>{e.position}</span>}
+              </button>
+            )
+          })}
+          {worker && <button className="rsk-small" style={{ width: '100%', marginTop: 4 }} onClick={() => setPickWorker(false)}>Отмена</button>}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="rsk-body">
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
       <div className="rsk-app">
         <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
-        <div className="rsk-subtitle">склад листов Нипы · {userName}<br /><span style={{ fontSize: 11, color: '#475569' }}>Enter или пробел — переход к следующему полю</span></div>
+        <div className="rsk-subtitle">склад листов Нипы · {worker
+          ? <button onClick={() => setPickWorker(true)} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12 }}><b style={{ color: '#e2e8f0' }}>👤 {worker.name}</b> <span style={{ textDecoration: 'underline' }}>сменить</span></button>
+          : userName}<br /><span style={{ fontSize: 11, color: '#475569' }}>Enter или пробел — переход к следующему полю</span></div>
         {loadErr && <div className="rsk-warn">{loadErr} <button className="rsk-small" onClick={load}>↻ Повторить</button></div>}
         {!S && !loadErr && <div className="rsk-note" style={{ textAlign: 'center', marginBottom: 12 }}>⏳ Загружаю склад листов…</div>}
         {toast && <div className="rsk-ok">{toast}</div>}
@@ -581,7 +626,7 @@ function ProdTicket({ t, no }: { t: any; no: string }) {
   const f = t.fin, tot = sum(t.lines.map((l: any) => l.q * l.price)), profit = tot - f.detail - f.scrap
   return <div className="rsk-tkt">
     <div className="c big">ПРОИЗВОДСТВО</div><div className="c">№ {no} · {t.date} {t.time}</div>{t.src && <div className="c">по заказу {t.src}</div>}<hr />
-    <div>Клиент: <b>{t.who}</b></div><div>Цвет <b>{t.color}</b> · лист {SZ[t.size]}</div><hr />
+    <div>Клиент: <b>{t.who}</b></div>{t.cutter && <div>Раскройщик: <b>{t.cutter}</b></div>}<div>Цвет <b>{t.color}</b> · лист {SZ[t.size]}</div><hr />
     <div className="sec">РАСКРОЙ · листов {f.sheets}</div>{t.cut.map((c: string, i: number) => <div key={i} className="cut">{c}</div>)}
     <hr /><div className="sec">СЕБЕСТОИМОСТЬ · {fmt(f.cc)} ₸/см</div>
     <L a={`Листы ${t.color} ${f.sheets} шт × ${fmt(f.sheetOne)}`} b={fmt(f.sheetCost)} />

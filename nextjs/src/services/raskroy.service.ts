@@ -29,6 +29,15 @@ export async function raskroyOrg(session: Session): Promise<string | null> {
   return (all.find((o: any) => o.kind === 'producer_seller') as any)?.id || null
 }
 
+// Кто за раскроем: сотрудник производителя, выбранный на входе в кабинет (слово владельца 24.12.2026 —
+// «кто зашёл по ссылке, выбирает себя из работников Нипы»). Его имя пишется в раскрой, карточку и журнал.
+export async function asWorker(orgId: string, workerId: string | null | undefined, actor: Session): Promise<Session | null> {
+  if (!workerId) return actor
+  const { listEmployees } = await import('./employee.service')
+  const e = (await listEmployees(orgId)).find((x: any) => x.id === workerId)
+  return e ? { ...actor, name: e.name } : null
+}
+
 async function retailContact(orgId: string): Promise<string | null> {
   const list: any[] = await refsRepo.listContragents(orgId)
   return list.find(c => c.orgId === orgId && /розничн/i.test(c.name || ''))?.id || null
@@ -46,9 +55,11 @@ export async function cutByRaskroy(cardId: string): Promise<boolean> {
 export async function state(orgId: string) {
   const { sheetsForRaskroy } = await import('./material.service')
   const materialRepo = await import('../repositories/material.repo')
-  const [sheets, deferred, runs, costs, prices, types, inbox, cags] = await Promise.all([
+  const { listEmployees } = await import('./employee.service')
+  const [sheets, deferred, runs, costs, prices, types, inbox, cags, staff] = await Promise.all([
     sheetsForRaskroy(orgId), repo.pendingDeferred(orgId), repo.runsSince(orgId, dayStart()),
     repo.costs(orgId), repo.izdeliePrices(orgId), materialRepo.listSpecTypes(), inboxCards(orgId), refsRepo.listContragents(orgId),
+    listEmployees(orgId),
   ])
   const seen = new Set<string>()
   const standards = (types as any[]).map(t => ({ name: String(t.name || '').trim(), cm: Number(t.widthCm) || 0 }))
@@ -56,6 +67,7 @@ export async function state(orgId: string) {
     .sort((a, b) => b.cm - a.cm)
   return {
     orgId, sheets, costs, prices, inbox, standards,
+    staff: (staff as any[]).map(e => ({ id: e.id, name: e.name, position: e.position || '' })),
     contragents: (cags as any[]).filter(c => !c.orgRefId).map(c => ({ id: c.id, name: c.name, priceType: c.priceType || 'retail', own: c.orgId === orgId })),
     deferred: deferred.map((d: any) => ({ id: d.id, color: d.color, size: d.size, cm: Number(d.widthCm), qty: d.qty, at: d.createdAt, runId: d.runId })),
     runs: runs.map((r: any) => ({ id: r.id, number: r.number, cardId: r.cardId, color: r.color, size: r.size, sheets: r.sheets, at: r.createdAt, undone: !!r.undoneAt, by: r.createdBy, plan: r.plan })),

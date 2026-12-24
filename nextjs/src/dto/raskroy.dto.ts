@@ -24,6 +24,7 @@ export const raskroyLaunchSchema = z.object({
   deferred: z.array(z.object({ cm: z.coerce.number().positive(), qty: z.coerce.number().int().positive() })).default([]),
   plan: z.record(z.string(), z.any()).optional().default({}),   // всё для чеков (раскладка, себестоимость)
   clientKey: z.string().max(80).optional(),         // ключ операции — повтор не запускает второй раз
+  workerId: z.string().uuid().optional(),           // кто за раскроем — сотрудник производителя (выбрал себя на входе)
 })
 
 // Обработать отложенный остаток: в запас деталей или в продажу (своя карточка мастеру).
@@ -36,4 +37,5 @@ export const raskroyDeferredSchema = z.object({
   comment: z.string().optional().default(''),
   pricePerCm: z.coerce.number().min(0).default(0),
   payment: z.enum(['kaspi', 'cash', 'none']).optional().default('none'),
+  workerId: z.string().uuid().optional(),
 })

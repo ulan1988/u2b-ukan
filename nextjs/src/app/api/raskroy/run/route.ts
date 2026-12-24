@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sessionFromRequest } from '@/lib/auth'
-import { raskroyOrg, undo } from '@/services/raskroy.service'
+import { raskroyOrg, undo, asWorker } from '@/services/raskroy.service'
 import { pushSignal } from '@/lib/pusherServer'
 
 export const dynamic = 'force-dynamic'
@@ -12,7 +12,10 @@ export async function DELETE(req: NextRequest) {
   const orgId = await raskroyOrg(s)
   const id = req.nextUrl.searchParams.get('id') || ''
   if (!orgId || !/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: 'Раскрой не найден' }, { status: 400 })
-  const res = await undo(orgId, id, s)
+  const wid = req.nextUrl.searchParams.get('worker') || ''
+  const who = await asWorker(orgId, /^[0-9a-f-]{36}$/i.test(wid) ? wid : null, s)
+  if (!who) return NextResponse.json({ ok: false, error: 'Работник не найден — выберите себя заново' }, { status: 400 })
+  const res = await undo(orgId, id, who)
   if (res.ok === false) return NextResponse.json(res, { status: 400 })
   await pushSignal()
   return NextResponse.json(res)
