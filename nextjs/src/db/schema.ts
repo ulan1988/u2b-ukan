@@ -838,8 +838,46 @@ export const prodSettings = pgTable('prod_settings', {
   orgId: uuid('org_id').primaryKey().references(() => organizations.id),
   costPerCm: numeric('cost_per_cm', { precision: 14, scale: 4 }).notNull().default('0'),
   sheetPrice: money('sheet_price').notNull().default('0'),   // из чего посчитали — для подписи на экране
+  // Лист 1,25×2,5 м — своя цена 1 см (слово владельца 24.12.2026: «2,5 метр 55 тг, с возможностью изменить»).
+  costPerCm25: numeric('cost_per_cm_25', { precision: 14, scale: 4 }).notNull().default('55'),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
+
+// КАБИНЕТ «ПРИЁМКА / РАСКРОЙ» (слово владельца 24.12.2026). Запуск раскроя: лист списан раскроем,
+// заказ ушёл мастеру карточкой ЗК, изделия из остатков — в запас. Запись хранит, какие куски склада
+// сняты (taken), чтобы отмена вернула их ровно туда, и всё для чеков (plan).
+export const raskroyRuns = pgTable('raskroy_runs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  orgId: uuid('org_id').notNull().references(() => organizations.id),
+  number: text('number').notNull().default(''),             // РС-0001-241226
+  cardId: text('card_id'),                                   // карточка ЗК мастера (если заводили)
+  color: text('color').notNull().default(''),
+  size: text('size').notNull().default('2'),                 // '2' | '2.5' — длина листа, м
+  sheets: integer('sheets').notNull().default(0),
+  taken: jsonb('taken').$type<Array<{ id: string; qty: number }>>().notNull().default([]),
+  plan: jsonb('plan').$type<Record<string, any>>().notNull().default({}),
+  prodDocId: uuid('prod_doc_id'),                            // выпуск изделий из остатков в запас
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  undoneAt: timestamp('undone_at'),
+}, t => ({ byOrg: index('raskroy_runs_org_idx').on(t.orgId, t.createdAt) }))
+
+// ОТЛОЖЕННЫЕ ОСТАТКИ: остаток листа, который не обработали сразу. Обрабатывают в тот же день —
+// в запас деталей или в продажу; что не поместилось — отход. qty — сколько одинаковых полос.
+export const raskroyDeferred = pgTable('raskroy_deferred', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  orgId: uuid('org_id').notNull().references(() => organizations.id),
+  runId: uuid('run_id'),
+  color: text('color').notNull().default(''),
+  size: text('size').notNull().default('2'),
+  widthCm: numeric('width_cm', { precision: 10, scale: 1 }).notNull().default('0'),
+  qty: integer('qty').notNull().default(1),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  doneAt: timestamp('done_at'),
+  doneHow: text('done_how').notNull().default(''),           // stock | sale
+  doneRef: text('done_ref').notNull().default(''),           // номер документа/карточки
+  doneInfo: jsonb('done_info').$type<Record<string, any>>().notNull().default({}),
+}, t => ({ byOrg: index('raskroy_deferred_org_idx').on(t.orgId, t.doneAt) }))
 
 // РЕВИЗИЯ ЛОГИСТА (правило владельца 20.11.2026). Логист пересчитывает Центр-Склад за
 // КОНКРЕТНЫЙ ДЕНЬ и отправляет факт админу. Склад эта ревизия НЕ трогает: ни движений,

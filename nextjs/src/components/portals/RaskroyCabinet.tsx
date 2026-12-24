@@ -1,225 +1,459 @@
 'use client'
-// Кабинет «Приёмка / Раскрой» — калькулятор владельца (github: Ulan136/List) один в один:
-// строки см · шт · ₸/шт (цена от «цены за см», вписанная руками не перетирается), умный переход
-// Enter/пробел/* (см → шт → см следующей строки), раскрой листа (1 · 2 · 2.3), товарный чек с печатью.
-// Пока САМ ПО СЕБЕ: ни карточек, ни склада, ни накладных не трогает (связь с заявками — по слову владельца).
+// Кабинет «Приёмка / Раскрой» (слово владельца 24.12.2026). Калькулятор владельца (github: Ulan136/List) один в один —
+// строки см · шт · ₸/шт, раскрой 1 · 2 · 2.3 — и вокруг него рабочий порядок раскройщика:
+// 1 клиент (+ цена за см по типу цены) → 2 цвет листа → 3 размер листа → 4 раскрой → 5 остатки (изделие или отложить) → «Запустить».
+// «Запустить» ПИШЕТ: листы снимаются со склада материала Нипы, заказ уходит мастеру карточкой ЗК (лист второй раз не
+// спишется), изделия из остатков — в запас, отложенное — в «Отложенные остатки». Отмена в журнале дня отыгрывает всё.
 import { useEffect, useMemo, useRef, useState } from 'react'
+import ContragentPicker from '@/components/ContragentPicker'
+import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred } from '@/lib/api/raskroy'
 import {
-  SEG_COLORS, fmt, plural, cmOf, settingsOf, solveGroup, mixSheets, sheetViews,
+  SEG_COLORS, fmt, cmOf, settingsOf, solveGroup, mixSheets, sheetViews,
   type CutItem, type CutPattern, type CutSettings,
 } from '@/lib/cutCalc'
 
-type Row = { id: number; cm: string; qty: string; price: string; manual: boolean }
+type Row = { id: number; cm: string; qty: string; price: string; manual: boolean; name?: string }
 type Plan = { items: CutItem[]; sheets: CutPattern[]; title: string; adjust: boolean; s: CutSettings }
-type Check = { time: string; lines: { n: number; cm: string; qty: string; price: number; sum: number }[]; grand: number; note: string }
+type Alloc = { name: string; w: number; n: number; custom?: boolean }          // w — мм
+type Rem = { ks: number[]; w: number; cnt: number; alloc: Alloc[]; keep: boolean; keepRest: boolean }
+type Std = { name: string; w: number }                                          // w — мм
 
+const MIN_KEEP = 40                     // мм: остаток от 4 см — в дело, меньше — мусор
+const PAY: Record<string, string> = { none: 'Не оплачено', kaspi: 'Каспи', cash: 'Наличные' }
+const SZ: Record<string, string> = { '2': '1,25×2 м', '2.5': '1,25×2,5 м' }
+const PT_LABEL: Record<string, string> = { retail: 'Розница', opt: 'Опт', spec: 'Спец' }
 const blank = (id: number): Row => ({ id, cm: '', qty: '', price: '', manual: false })
+const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
+const rFree = (r: { w: number; alloc: Alloc[] }) => r.w - sum(r.alloc.map(a => a.w * a.n))
+const rDone = (r: Rem) => r.keep || r.alloc.length > 0
+const rng = (ks: number[]) => { const o: string[] = []; let a = ks[0], b = ks[0]; for (let i = 1; i <= ks.length; i++) { if (ks[i] === b + 1) { b = ks[i]; continue } o.push(a === b ? String(a + 1) : `${a + 1}–${b + 1}`); a = b = ks[i] } return o.join(', ') }
+const grp = (ws: number[]) => { const m: Record<number, number> = {}; ws.forEach(w => m[w] = (m[w] || 0) + 1); return Object.entries(m).sort((a, b) => +b[0] - +a[0]).map(([w, n]) => cmOf(+w) + (n > 1 ? ' ×' + n : '')).join(', ') }
+const nowTxt = () => { const d = new Date(); return { date: d.toLocaleDateString('ru-RU'), time: d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) } }
+
+// Сочетания разных деталей с меньшим остатком (слово владельца: «перемешка»), до 3 вариантов.
+function combos(free: number, std: Std[]) {
+  const T = std.filter(t => t.w <= free).slice(0, 6), out: { parts: (Std & { n: number })[]; left: number }[] = []
+  const cur: (Std & { n: number })[] = []
+  const go = (k: number, left: number) => {
+    if (k === T.length) { const n = cur.filter(c => c.n > 0); if (n.length >= 2) out.push({ parts: n.map(c => ({ ...c })), left }); return }
+    const t = T[k]; for (let c = Math.floor(left / t.w); c >= 0; c--) { cur.push({ ...t, n: c }); go(k + 1, left - c * t.w); cur.pop() }
+  }
+  go(0, free)
+  out.sort((a, b) => a.left - b.left || a.parts.length - b.parts.length)
+  const best1 = Math.min(free, ...std.filter(t => t.w <= free).map(t => free % t.w))
+  const seen = new Set<string>(), res: typeof out = []
+  for (const c of out) { if (c.parts.length > 3 || c.left >= best1) continue; const key = c.parts.map(p => p.name).join('+'); if (seen.has(key)) continue; seen.add(key); res.push(c); if (res.length >= 3) break }
+  return res
+}
+
+// Один остаток (или группа одинаковых): выбрать изделия — стандарт, сочетание или свой размер.
+function RemEditor({ r, std, onChange, onWarn }: { r: { w: number; cnt: number; alloc: Alloc[] }; std: Std[]; onChange: (alloc: Alloc[]) => void; onWarn: (m: string) => void }) {
+  const [cw, setCw] = useState(''); const [cn, setCn] = useState('')
+  const free = rFree(r), cnt = r.cnt || 1
+  const add = (name: string, w: number, n: number, custom?: boolean) => {
+    const a = r.alloc.map(x => ({ ...x })); const ex = a.find(x => x.name === name && x.w === w)
+    if (ex) ex.n += n; else a.push({ name, w, n, custom }); onChange(a)
+  }
+  const one = std.filter(t => t.w <= free)
+  const cb = one.length ? combos(free, std) : []
+  return (
+    <div>
+      {r.alloc.map((a, j) => (
+        <div key={j} className="rsk-al">
+          <span>{a.name} {cmOf(a.w)} см</span>
+          <button type="button" className="rsk-step" onClick={() => { const x = r.alloc.map(y => ({ ...y })); x[j].n--; onChange(x.filter(y => y.n > 0)) }} aria-label="Меньше">−</button>
+          <b>{a.n}</b>
+          <button type="button" className="rsk-step" onClick={() => { if (free < a.w) return; const x = r.alloc.map(y => ({ ...y })); x[j].n++; onChange(x) }} aria-label="Больше">+</button>
+          <span className="rsk-note" style={{ margin: 0, minWidth: 52 }}>= {cmOf(a.w * a.n)} см{cnt > 1 ? <><br />всего {a.n * cnt} шт</> : null}</span>
+          <button type="button" className="rsk-x" onClick={() => onChange(r.alloc.filter((_, k) => k !== j))} aria-label="Убрать">✕</button>
+        </div>
+      ))}
+      <div className="rsk-chips">
+        {one.length ? one.map(t => { const n = Math.floor(free / t.w), l = free - n * t.w
+          return <button key={t.name} type="button" className="rsk-chip" onClick={() => add(t.name, t.w, n)}>{t.name} <small>{cmOf(t.w)} ×{n}</small><span className={'lf' + (l ? '' : ' z')}>{l ? 'ост ' + cmOf(l) : 'в ноль'}</span></button> })
+          : <span className="rsk-note">стандарт не помещается</span>}
+      </div>
+      {cb.length > 0 && <div className="rsk-cmb"><div className="rsk-note">Сочетания — остаток меньше:</div>
+        {cb.map((c, i) => <button key={i} type="button" className="rsk-combo" onClick={() => { const a = r.alloc.map(x => ({ ...x })); c.parts.forEach(p => { const ex = a.find(x => x.name === p.name && x.w === p.w); if (ex) ex.n += p.n; else a.push({ name: p.name, w: p.w, n: p.n }) }); onChange(a) }}>
+          <span>{c.parts.map(p => p.name + ' ×' + p.n).join(' + ')}</span><b className={c.left ? '' : 'z'}>{c.left ? 'ост ' + cmOf(c.left) : 'в ноль'}</b></button>)}
+      </div>}
+      <div className="rsk-cust">
+        <input type="number" step={0.1} inputMode="decimal" placeholder="свой, см" value={cw} onChange={e => setCw(e.target.value)} aria-label="Свой размер, см" />
+        <input type="number" inputMode="numeric" placeholder="шт" value={cn} onChange={e => setCn(e.target.value)} aria-label="Штук" />
+        <button type="button" className="rsk-chip" onClick={() => {
+          const w = Math.round((parseFloat(cw) || 0) * 10)
+          if (w <= 0 || w > free) { onWarn(w > free ? `Свой размер больше остатка ${cmOf(free)} см.` : 'Впишите свой размер в см.'); return }
+          onWarn(''); const n = Math.min(parseInt(cn) || Math.floor(free / w), Math.floor(free / w)); add('Изделие', w, n, true); setCw(''); setCn('')
+        }}>+ добавить</button>
+      </div>
+    </div>
+  )
+}
 
 export default function RaskroyCabinet({ userName }: { userName: string }) {
-  // номера строк — свой счётчик (первые 4 строки одинаковы на сервере и в браузере)
-  const seqRef = useRef(4)
-  const newRow = (): Row => blank(++seqRef.current)
-  const initRows = () => [1, 2, 3, 4].map(blank)
+  const [S, setS] = useState<any>(null)
+  const [loadErr, setLoadErr] = useState('')
+  async function load() { const d = await raskroyState(); if (d && !d.error) { setS(d); setLoadErr('') } else setLoadErr(d?.error || 'Не удалось загрузить склад листов') }
+  useEffect(() => { load() }, [])
+
+  // ── 1. клиент ──
+  const [retail, setRetail] = useState(true)
+  const [contactId, setContactId] = useState('')
+  const [comment, setComment] = useState('')
   const [perCm, setPerCm] = useState('70')
+  // ── 2–3. лист ──
+  const [color, setColor] = useState('')
+  const [size, setSize] = useState('2')
+  // ── настройки калькулятора ──
   const [sheetLen, setSheetLen] = useState('125')
   const [gap, setGap] = useState('0')
   const [tol, setTol] = useState('2')
   const [grow, setGrow] = useState('3')
   const [useful, setUseful] = useState('8')
-  const [rows, setRows] = useState<Row[]>(initRows)
+  const seqRef = useRef(4)
+  const newRow = (): Row => blank(++seqRef.current)
+  const [rows, setRows] = useState<Row[]>(() => [1, 2, 3, 4].map(blank))
   const [warnMsg, setWarnMsg] = useState('')
+  const [toast, setToast] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
-  const [lastCut, setLastCut] = useState<{ n: number; SL: number; good: number; scrap: number; zero: number } | null>(null)
-  const [check, setCheck] = useState<Check | null>(null)
+  const [stage, setStage] = useState<'cut' | 'rem'>('cut')
+  const [rl, setRl] = useState<Rem[]>([])
+  const [active, setActive] = useState<{ cardId: string; color: string; from: string } | null>(null)
+  const [pay, setPay] = useState('none')
+  const [ask, setAsk] = useState(false)
+  const armAt = useRef(0)
+  const busy = useRef(false)
+  const [sending, setSending] = useState(false)
+  const keyRef = useRef('')
+  const [defOpen, setDefOpen] = useState<string | null>(null)
+  const [defAlloc, setDefAlloc] = useState<Record<string, Alloc[]>>({})
+  const [defName, setDefName] = useState<Record<string, string>>({})
+  const [tktOpen, setTktOpen] = useState<string | null>(null)
+  const [undoAsk, setUndoAsk] = useState<string | null>(null)
   const focusAfter = useRef<string | null>(null)
   const warnRef = useRef<HTMLDivElement>(null)
   const cutRef = useRef<HTMLDivElement>(null)
-  const checkRef = useRef<HTMLDivElement>(null)
+  const remRef = useRef<HTMLDivElement>(null)
+
+  const sheets: { key: string; size: string; qty: number }[] = S?.sheets || []
+  const colors = useMemo(() => { const m = new Map<string, number>(); sheets.forEach(s => m.set(s.key, (m.get(s.key) || 0) + s.qty)); return Array.from(m.entries()).sort((a, b) => b[1] - a[1]) }, [sheets])
+  const stockOf = (c: string, z: string) => sheets.find(s => s.key === c && s.size === z)?.qty || 0
+  useEffect(() => { if (!color && colors.length) setColor(colors[0][0]) }, [colors, color])
+  const std: Std[] = useMemo(() => (S?.standards || []).map((t: any) => ({ name: t.name, w: Math.round(Number(t.cm) * 10) })), [S])
+  const cags: any[] = S?.contragents || []
+  const contact = cags.find(c => c.id === contactId)
+  const prices = { retail: Number(S?.prices?.retail) || 70, opt: Number(S?.prices?.opt) || 60, spec: Number(S?.prices?.spec) || 0 }
+  const ptypes = (['retail', 'opt', 'spec'] as const).filter(k => k !== 'spec' || prices.spec > 0)
+  const curPT = retail ? 'retail' : (contact?.priceType || 'retail')
+  useEffect(() => { if (!active) setPerCm(String((prices as any)[curPT] || prices.retail)) }, [curPT, S])   // eslint-disable-line react-hooks/exhaustive-deps
+  const costCm = (z: string) => z === '2.5' ? Number(S?.costs?.per25) || 0 : Number(S?.costs?.per2) || 0
+  const who = () => active ? active.from + (comment ? ' · ' + comment : '') : retail ? 'Розничный' + (comment ? ' · ' + comment : '') : (contact?.name || '—') + (comment ? ' · ' + comment : '')
 
   const perCmN = Number(perCm) || 0
   const priceOf = (r: Row) => r.manual ? Math.max(0, Number(r.price) || 0) : (Number(r.cm) > 0 ? Math.round(Math.max(0, Number(r.cm)) * perCmN) : 0)
   const sumOf = (r: Row) => priceOf(r) * Math.max(0, Number(r.qty) || 0)
   const grand = rows.reduce((s, r) => s + sumOf(r), 0)
 
-  function warn(msg: string) {
-    setWarnMsg(msg)
-    if (msg) setTimeout(() => warnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 30)
-  }
+  function warn(msg: string) { setWarnMsg(msg); if (msg) setTimeout(() => warnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 30) }
+  function flash(m: string) { setToast(m); setTimeout(() => setToast(t => t === m ? '' : t), 5000) }
+  const resetPlan = () => { setPlan(null); setStage('cut'); setRl([]); setAsk(false) }
 
-  // курсор в поле, которое появится после перерисовки (новая строка в конце таблицы)
   useEffect(() => {
-    const sel = focusAfter.current
-    if (!sel) return
-    focusAfter.current = null
+    const sel = focusAfter.current; if (!sel) return; focusAfter.current = null
     const el = document.querySelector<HTMLInputElement>(sel)
     if (el) { el.focus(); el.select(); el.closest('.rsk-row')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
   }, [rows])
-
-  const setRow = (id: number, patch: Partial<Row>) => setRows(rs => rs.map(r => r.id === id ? { ...r, ...patch } : r))
+  const setRow = (id: number, patch: Partial<Row>) => { setRows(rs => rs.map(r => r.id === id ? { ...r, ...patch } : r)); if (plan) resetPlan() }
   const addRow = () => setRows(rs => [...rs, newRow()])
-  const delRow = (id: number) => setRows(rs => rs.filter(r => r.id !== id))
-
-  /* ---- умный переход: см → шт → см следующей строки ---- */
+  const delRow = (id: number) => { setRows(rs => rs.filter(r => r.id !== id)); if (plan) resetPlan() }
   function focusNext(id: number, field: 'cm' | 'qty') {
-    const i = rows.findIndex(r => r.id === id)
-    if (i < 0) return
+    const i = rows.findIndex(r => r.id === id); if (i < 0) return
     let sel: string
     if (field === 'cm') sel = `[data-rsk="qty-${id}"]`
     else if (rows[i + 1]) sel = `[data-rsk="cm-${rows[i + 1].id}"]`
-    else {                                                      // конец таблицы — добавляем строку и идём в неё
-      const nr = newRow()
-      focusAfter.current = `[data-rsk="cm-${nr.id}"]`
-      setRows(rs => [...rs, nr])
-      return
-    }
+    else { const nr = newRow(); focusAfter.current = `[data-rsk="cm-${nr.id}"]`; setRows(rs => [...rs, nr]); return }
     const el = document.querySelector<HTMLInputElement>(sel)
     if (el) { el.focus(); el.select(); el.closest('.rsk-row')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
   }
   function navKey(e: React.KeyboardEvent, id: number, field: 'cm' | 'qty' | 'price') {
-    // Enter / «Далее» на клавиатуре, а также пробел и × — переход к следующему полю
-    if (e.key === 'Enter' || e.key === ' ' || e.key === '*') {
-      e.preventDefault()
-      focusNext(id, field === 'price' ? 'qty' : field)
-    }
+    if (e.key === 'Enter' || e.key === ' ' || e.key === '*') { e.preventDefault(); focusNext(id, field === 'price' ? 'qty' : field) }
   }
-
-  function clearAll() {
-    setRows([newRow(), newRow(), newRow(), newRow()]);setCheck(null); setPlan(null); setLastCut(null); warn('')
-  }
+  function clearAll() { setRows([newRow(), newRow(), newRow(), newRow()]); setActive(null); resetPlan(); warn('') }
 
   const settings = () => settingsOf({ sheetLen, gap, tol, grow, useful })
   const getRows = (): CutItem[] => rows.map(r => ({ w: Number(r.cm) || 0, q: Math.max(0, parseInt(r.qty) || 0) })).filter(r => r.w > 0 && r.q > 0)
 
-  /* ---- 1. РАСКЛАДКА ---- */
   function startCalc() {
     warn('')
-    const s = settings()
-    const items = getRows()
+    const s = settings(), items = getRows()
     if (!items.length) { warn('Заполните хотя бы одну строку: длина (см) и количество (шт).'); return }
     const tooLong = items.filter(r => Math.round(r.w * 10) > s.SL)
     if (tooLong.length) { warn(`Не помещается на лист ${cmOf(s.SL)} см: ` + Array.from(new Set(tooLong.map(r => r.w + ' см'))).join(', ')); return }
     items.forEach((it, i) => it.color = SEG_COLORS[i % SEG_COLORS.length])
-    setPlan({ items, sheets: solveGroup(items, s.SL / 10, s.GAP / 10, null), title: '1. РАСКЛАДКА', adjust: false, s })
+    setPlan({ items, sheets: solveGroup(items, s.SL / 10, s.GAP / 10, null), title: '1. РАСКЛАДКА', adjust: false, s }); setStage('cut'); setAsk(false)
     setTimeout(() => cutRef.current?.scrollIntoView({ behavior: 'smooth' }), 30)
   }
-  /* ---- 2. РАБОТА ПО ОСТАТКАМ / 2.3 С ПЕРЕСТАНОВКОЙ ---- */
   function workRemnants(mix: boolean) {
     if (!plan) { warn('Сначала нажмите «Рассчитать раскрой».'); return }
-    const s = settings()
-    let sheets = plan.sheets
-    if (mix) { const m = mixSheets(plan.items, plan.sheets, s); sheets = m.sheets; warn(m.warn) }
-    setPlan({ ...plan, sheets, title: mix ? '2.3 С ПЕРЕСТАНОВКОЙ' : '2. РАБОТА ПО ОСТАТКАМ', adjust: true, s })
+    const s = settings(); let sh = plan.sheets
+    if (mix) { const m = mixSheets(plan.items, plan.sheets, s); sh = m.sheets; warn(m.warn) }
+    setPlan({ ...plan, sheets: sh, title: mix ? '2.3 С ПЕРЕСТАНОВКОЙ' : '2. РАБОТА ПО ОСТАТКАМ', adjust: true, s }); setStage('cut'); setAsk(false)
     setTimeout(() => cutRef.current?.scrollIntoView({ behavior: 'smooth' }), 30)
   }
 
   const view = useMemo(() => plan ? sheetViews(plan.items, plan.sheets, plan.s, plan.adjust) : null, [plan])
   const totals = useMemo(() => {
     if (!view || !plan) return null
-    return {
-      n: view.length, SL: plan.s.SL,
-      zero: view.filter(x => x.rem === 0).length,
-      good: view.reduce((a, x) => a + x.good, 0),
-      scrap: view.reduce((a, x) => a + x.scrap, 0),
-      dirty: view.filter(x => x.scrap > 0).length,
-    }
+    return { n: view.length, SL: plan.s.SL, zero: view.filter(x => x.rem === 0).length, good: view.reduce((a, x) => a + x.good, 0), scrap: view.reduce((a, x) => a + x.scrap, 0), dirty: view.filter(x => x.scrap > 0).length }
   }, [view, plan])
-  useEffect(() => { if (totals) setLastCut({ n: totals.n, SL: totals.SL, good: totals.good, scrap: totals.scrap, zero: totals.zero }) }, [totals])
+  // остатки листа (от 4 см) — одинаковые в одну группу; меньше 4 см — мусор
+  const tailOf = (sh: any) => sh.kind === 'plain' ? sh.rem : sh.scrap
+  const trash = useMemo(() => (view || []).map(tailOf).filter((t: number) => t > 0 && t < MIN_KEEP), [view])
+  useEffect(() => {
+    if (!view) { setRl([]); return }
+    const out: Rem[] = []
+    view.forEach((sh, k) => { const t = tailOf(sh); [...sh.pieces, ...(t >= MIN_KEEP ? [t] : [])].forEach(w => { const g = out.find(x => x.w === w); if (g) { g.cnt++; g.ks.push(k) } else out.push({ ks: [k], w, cnt: 1, alloc: [], keep: false, keepRest: false }) }) })
+    setRl(out)
+  }, [view])
+  const setRem = (i: number, patch: Partial<Rem>) => setRl(rs => rs.map((r, k) => { if (k !== i) return r; const n = { ...r, ...patch }; if (rFree(n) < MIN_KEEP) n.keepRest = false; return n }))
 
-  /* ---- ЧЕК ---- */
-  function makeCheck() {
-    warn('')
-    const now = new Date()
-    const lines: Check['lines'] = []
-    let n = 0, g = 0
-    rows.forEach(r => {
-      const sum = sumOf(r)
-      if (sum <= 0) return
-      n++; g += sum
-      lines.push({ n, cm: r.cm, qty: r.qty || '0', price: priceOf(r), sum })
+  function remOut() {
+    const made: Alloc[] = [], keptW: number[] = []; let scrapRem = 0
+    rl.forEach(r => {
+      const c = r.cnt || 1
+      if (r.keep) { for (let i = 0; i < c; i++) keptW.push(r.w); return }
+      r.alloc.forEach(a => made.push({ name: a.name, w: a.w, n: a.n * c, custom: a.custom }))
+      const fr = rFree(r)
+      if (fr > 0) { if (r.keepRest && fr >= MIN_KEEP) { for (let i = 0; i < c; i++) keptW.push(fr) } else scrapRem += fr * c }
     })
-    if (!n) { warn('Заполните хотя бы одну строку — чек пока пустой.'); return }
-    const note = lastCut
-      ? `Материал: ${lastCut.n} ${plural(lastCut.n, 'лист', 'листа', 'листов')} по ${cmOf(lastCut.SL)} см`
-        + (lastCut.zero ? ` · ${lastCut.zero} в ноль` : '')
-        + (lastCut.good ? ` · в дело ${cmOf(lastCut.good)} см` : '')
-        + (lastCut.scrap ? ` · мусор ${cmOf(lastCut.scrap)} см` : ' · без мусора')
-      : ''
-    setCheck({ time: `${now.toLocaleDateString('ru-RU')} в ${now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`, lines, grand: g, note })
-    setTimeout(() => checkRef.current?.scrollIntoView({ behavior: 'smooth' }), 30)
+    return { made, keptW, scrapRem }
   }
 
-  const remBox = useMemo(() => {
-    if (!view) return null
-    const good: Record<number, number> = {}, scrap: Record<number, number> = {}
-    view.forEach(sh => sh.pieces.forEach(u => good[u] = (good[u] || 0) + 1))
-    view.forEach(sh => { if (sh.scrap > 0) scrap[sh.scrap] = (scrap[sh.scrap] || 0) + 1 })
-    const list = (o: Record<number, number>) => Object.entries(o).sort((a, b) => +b[0] - +a[0]).map(([k, v]) => <span key={k} className="rsk-tag">{cmOf(+k)} см × {v}</span>)
-    return { good: list(good), scrap: list(scrap), hasGood: Object.keys(good).length > 0, hasScrap: Object.keys(scrap).length > 0 }
-  }, [view])
+  // Себестоимость для чека «Производство»: ₸ за 1 см листа (лист 2 м и 2,5 м — свои, задаются в кабинете мастера).
+  function finOf() {
+    const p = plan!, cc = costCm(size), SLm = p.s.SL, N = view!.length, ro = remOut()
+    const cutsMm = sum(view!.map(sh => sum(sh.cuts.map(a => sum(a))))), remMm = sum(rl.map(r => r.w * (r.cnt || 1))), trashMm = sum(trash)
+    const gapMm = Math.max(0, N * SLm - cutsMm - remMm - trashMm)
+    const stockMm = sum(ro.made.map(m => m.w * m.n)), keptMm = sum(ro.keptW), scrapMm = trashMm + ro.scrapRem + gapMm
+    const C = (mm: number) => Math.round(mm / 10 * cc)
+    return { cc, sheets: N, sheetOne: Math.round(SLm / 10 * cc), sheetCost: C(N * SLm), stockMm, stock: C(stockMm), keptMm, kept: C(keptMm), scrapMm, scrap: C(scrapMm), detail: C(cutsMm) }
+  }
+  function cutLabels() {
+    const p = plan!
+    const txt = view!.map((sh, k) => {
+      const m: Record<number, number> = {}; sh.cuts.forEach(a => a.forEach(l => m[l] = (m[l] || 0) + 1))
+      const rr = rl.filter(r => r.ks.includes(k)).map(r => { if (r.keep) return 'ост. ' + cmOf(r.w) + ' в отложенные'; const fr = rFree(r); return 'из ост. ' + cmOf(r.w) + ': ' + r.alloc.map(a => a.name + ' ' + cmOf(a.w) + '×' + a.n).join(', ') + (fr > 0 ? (r.keepRest && fr >= MIN_KEEP ? ', ост. ' + cmOf(fr) + ' в отложенные' : ', ' + cmOf(fr) + ' списать') : '') })
+      return Object.entries(m).sort((a, b) => +b[0] - +a[0]).map(([l, n]) => cmOf(+l) + '×' + n).join(' + ') + (sh.rem === 0 ? ' · в ноль' : '') + (rr.length ? ' → ' + rr.join('; ') : '')
+    })
+    const g: { t: string; a: number; b: number }[] = []
+    txt.forEach((t, i) => { const x = g[g.length - 1]; if (x && x.t === t && x.b === i - 1) x.b = i; else g.push({ t, a: i, b: i }) })
+    void p
+    return g.map(x => (x.a === x.b ? 'Л' + (x.a + 1) : `Л${x.a + 1}–${x.b + 1} (×${x.b - x.a + 1})`) + ': ' + x.t)
+  }
+
+  function onAccept() {
+    if (!plan || !view) return
+    if (!color) { warn('Выберите цвет листа.'); return }
+    if (!active && retail && !comment.trim()) { warn('Розничный клиент: впишите имя в комментарий.'); return }
+    if (!active && !retail && !contactId) { warn('Выберите клиента или нажмите «Розничный».'); return }
+    const have = stockOf(color, size)
+    if (have < view.length) { warn(`Листов ${color} ${SZ[size]} не хватает: на складе ${have}, нужно ${view.length}.`); return }
+    if (stage === 'cut' && rl.length) { warn(''); setStage('rem'); setTimeout(() => remRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); return }
+    const bad = rl.find(r => !rDone(r))
+    if (bad) { warn(`Обработайте остаток: ${bad.cnt > 1 ? 'Листы ' + rng(bad.ks) : 'Лист ' + (bad.ks[0] + 1)} · ${cmOf(bad.w)} см — изделие или «В отложенные».`); remRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return }
+    warn(''); if (!keyRef.current) keyRef.current = `rs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    setAsk(true); armAt.current = Date.now()
+  }
+
+  async function doLaunch() {
+    if (!plan || !view || busy.current || Date.now() - armAt.current < 500) return
+    busy.current = true; setSending(true)
+    try {
+      const ro = remOut(), fin = finOf(), t = nowTxt()
+      const lines = rows.filter(r => Number(r.cm) > 0 && parseInt(r.qty) > 0).map(r => ({ cm: Number(r.cm), q: parseInt(r.qty), price: priceOf(r), name: r.name || '' }))
+      const toStockMap = new Map<string, { name: string; cm: number; qty: number }>()
+      ro.made.forEach(m => { const k = m.name + '|' + m.w; const x = toStockMap.get(k); if (x) x.qty += m.n; else toStockMap.set(k, { name: m.name, cm: m.w / 10, qty: m.n }) })
+      const defMap = new Map<number, number>(); ro.keptW.forEach(w => defMap.set(w, (defMap.get(w) || 0) + 1))
+      const tkt = { who: who(), date: t.date, time: t.time, color, size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW }
+      const res = await raskroyLaunch({
+        color, size, sheets: view.length, cardId: active?.cardId,
+        contactId: !active && !retail ? contactId : undefined,
+        clientName: active ? active.from : retail ? comment.trim() : (contact?.name || ''),
+        comment: active || retail ? '' : comment.trim(), pricePerCm: perCmN, payment: pay,
+        rows: lines.map(l => ({ cm: l.cm, qty: l.q, price: Math.round(l.price / l.cm * 1e6) / 1e6 })),
+        toStock: Array.from(toStockMap.values()), deferred: Array.from(defMap.entries()).map(([w, n]) => ({ cm: w / 10, qty: n })),
+        plan: { tkt }, clientKey: keyRef.current,
+      })
+      if (!res.ok) { warn(res.error || 'Не удалось запустить'); setAsk(false); return }
+      keyRef.current = ''
+      flash(`✓ ${res.data.number} запущен${res.data.cardId ? ' · заказ мастеру ' + res.data.cardId : ''}${res.data.prodNumber ? ' · в запас ' + res.data.prodNumber : ''}`)
+      setRows([newRow(), newRow(), newRow(), newRow()]); setActive(null); setComment(''); setPay('none'); resetPlan()
+      await load(); setTktOpen(res.data.id)
+    } finally { busy.current = false; setSending(false) }
+  }
+
+  function takeCard(c: any, g: any) {
+    if (!stockOf(g.color, '2') && !stockOf(g.color, '2.5')) { warn(`Листов цвета ${g.color} на складе нет.`); return }
+    setActive({ cardId: c.id, color: g.color, from: c.from || c.id }); setColor(g.color); setSize(stockOf(g.color, '2') ? '2' : '2.5'); setComment('')
+    setRows(g.rows.map((p: any) => { const izd = /^изделие/i.test(p.name); const piece = izd ? p.price * p.cm : p.price
+      return { id: ++seqRef.current, cm: String(p.cm), qty: String(p.qty), price: piece > 0 ? String(Math.round(piece)) : '', manual: piece > 0, name: p.name } }))
+    resetPlan(); warn(''); window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  async function defGo(d: any, mode: 'stock' | 'sale') {
+    const alloc = defAlloc[d.id] || []
+    if (!alloc.length) { warn(`Отложенный ${cmOf(d.cm * 10)} см: сначала выберите изделие.`); return }
+    const name = (defName[d.id] || '').trim()
+    if (mode === 'sale' && !name) { warn('Для продажи впишите клиента.'); return }
+    if (busy.current) return; busy.current = true; setSending(true)
+    try {
+      const res = await raskroyDeferred({ id: d.id, mode, items: alloc.map(a => ({ name: a.name, cm: a.w / 10, qty: a.n * d.qty })), clientName: name, pricePerCm: perCmN, payment: pay })
+      if (!res.ok) { warn(res.error || 'Не удалось'); return }
+      warn(''); flash(mode === 'stock' ? `✓ В запас деталей · ${res.data.ref}` : `✓ В продажу · заказ мастеру ${res.data.ref}`)
+      setDefOpen(null); await load()
+    } finally { busy.current = false; setSending(false) }
+  }
+
+  async function doUndo(id: string) {
+    if (busy.current) return; busy.current = true; setSending(true)
+    try { const res = await raskroyUndo(id); setUndoAsk(null); if (!res.ok) { warn(res.error || 'Не удалось отменить'); return } flash(`↩ ${res.data.number} отменён — листы вернулись на склад`); await load() }
+    finally { busy.current = false; setSending(false) }
+  }
+
+  function printTicket(id: string) {
+    document.querySelectorAll('.rsk-tkts').forEach(el => el.removeAttribute('data-print'))
+    document.querySelector(`.rsk-tkts[data-id="${id}"]`)?.setAttribute('data-print', '1')
+    window.print()
+  }
+
+  const ro = plan && stage === 'rem' ? remOut() : null
+  const deferred: any[] = S?.deferred || []
+  const inbox: any[] = S?.inbox || []
+  const runs: any[] = S?.runs || []
 
   return (
     <div className="rsk-body">
-      {/* стили как есть, без экранирования кавычек (иначе сервер и браузер расходятся) */}
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
       <div className="rsk-app">
         <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
-        <div className="rsk-subtitle">цена + оптимальный раскрой листа · {userName}<br /><span style={{ fontSize: 11, color: '#475569' }}>Enter или пробел — переход к следующему полю</span></div>
+        <div className="rsk-subtitle">склад листов Нипы · {userName}<br /><span style={{ fontSize: 11, color: '#475569' }}>Enter или пробел — переход к следующему полю</span></div>
+        {loadErr && <div className="rsk-warn">{loadErr} <button className="rsk-small" onClick={load}>↻ Повторить</button></div>}
+        {!S && !loadErr && <div className="rsk-note" style={{ textAlign: 'center', marginBottom: 12 }}>⏳ Загружаю склад листов…</div>}
+        {toast && <div className="rsk-ok">{toast}</div>}
+
+        {/* Отложенные остатки — обработать до конца дня */}
+        <div className="rsk-card">
+          <div className="rsk-dhd"><b>Отложенные остатки</b>{deferred.length
+            ? <span className="rsk-dcnt">{deferred.length} · {cmOf(sum(deferred.map(d => d.cm * 10 * d.qty)))} см</span>
+            : <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700 }}>пусто — всё обработано</span>}</div>
+          {deferred.length > 0 && <div className="rsk-note">Обработайте до конца дня: в запас деталей или в продажу. Остаётся только отход.</div>}
+          {deferred.map(d => { const open = defOpen === d.id, alloc = defAlloc[d.id] || [], r = { w: Math.round(d.cm * 10), cnt: d.qty, alloc }, free = rFree(r)
+            return <div key={d.id}>
+              <div className="rsk-ditem"><div><b>{d.color} · {cmOf(d.cm * 10)} см{d.qty > 1 ? ' × ' + d.qty : ''}</b><small>{SZ[d.size]} · {new Date(d.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div>
+                <button type="button" className="rsk-small" onClick={() => setDefOpen(open ? null : d.id)}>{open ? 'Свернуть' : 'Обработать'}</button></div>
+              {open && <div className={'rsk-rcard' + (alloc.length ? ' ok' : '')}>
+                <RemEditor r={r} std={std} onWarn={warn} onChange={a => setDefAlloc(x => ({ ...x, [d.id]: a }))} />
+                <div className="rsk-note" style={{ margin: '4px 0' }}>{alloc.length ? (free > 0 ? `Остаток ${cmOf(free)} см → отход` : 'В ноль, отхода нет') : 'Выберите изделие из остатка'}</div>
+                <input className="rsk-left" placeholder="Для продажи: клиент, телефон" value={defName[d.id] || ''} onChange={e => setDefName(x => ({ ...x, [d.id]: e.target.value }))} aria-label="Клиент для продажи" />
+                <div className="rsk-half" style={{ marginTop: 8 }}>
+                  <button type="button" className="rsk-btn" disabled={sending} style={{ background: '#059669', color: '#fff' }} onClick={() => defGo(d, 'stock')}>В запас деталей</button>
+                  <button type="button" className="rsk-btn" disabled={sending} style={{ background: '#0284c7', color: '#fff' }} onClick={() => defGo(d, 'sale')}>В продажу · {fmt(perCmN)} ₸/см</button>
+                </div>
+              </div>}
+            </div> })}
+        </div>
+
+        {/* Заказы на раскрой — карточки, которые мастер принял */}
+        <div className="rsk-card">
+          <div className="rsk-dhd"><b>Заказы на раскрой</b>{inbox.length ? <span className="rsk-dcnt">{inbox.length}</span> : <span style={{ color: '#64748b', fontSize: 13 }}>нет — придут, когда мастер нажмёт «Принял»</span>}</div>
+          {inbox.map(c => <div key={c.id} style={{ marginTop: 8 }}>
+            <div><b>{c.id}</b> · от {c.from || '—'}</div>
+            {c.colors.map((g: any) => <div key={g.color} className="rsk-ogrp">
+              <div><b>{g.color}</b> · {g.rows.length} поз.<small>{g.rows.map((p: any) => p.name + ' — ' + p.qty + ' шт').join(' · ')}</small></div>
+              {g.done ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>раскроено</span>
+                : <button type="button" className="rsk-small" onClick={() => takeCard(c, g)}>{active?.cardId === c.id && active.color === g.color ? 'В работе' : 'Взять в раскрой'}</button>}
+            </div>)}
+          </div>)}
+        </div>
+
+        {active && <div className="rsk-act">✂ В работе заказ <b>{active.cardId}</b> · {active.from} · цвет {active.color} — новая карточка не заводится, лист спишет раскрой
+          <button type="button" className="rsk-small" onClick={() => { setActive(null); clearAll() }}>Снять</button></div>}
+
+        {/* 1. Клиент + цена за см */}
+        <div className="rsk-card">
+          <div className="rsk-stitle">1. Клиент</div>
+          {!active && <div className="rsk-half" style={{ marginBottom: 8 }}>
+            <button type="button" className={'rsk-tog' + (!retail ? ' on' : '')} onClick={() => setRetail(false)}>Выбрать клиента</button>
+            <button type="button" className={'rsk-tog' + (retail ? ' on' : '')} onClick={() => { setRetail(true); setContactId('') }}>Розничный</button>
+          </div>}
+          {!active && !retail && <div style={{ marginBottom: 8 }}><ContragentPicker contragents={cags} value={contactId} onPick={c => setContactId(c.id)} placeholder="— клиент Нипы —" /></div>}
+          <input className="rsk-left" value={comment} onChange={e => setComment(e.target.value)} placeholder={retail && !active ? 'Имя розничного клиента, телефон (обязательно)' : 'Комментарий'} aria-label="Комментарий" />
+          <div className="rsk-stitle" style={{ marginTop: 12 }}>Цена за см</div>
+          <div className="rsk-ptrow">
+            <input type="number" value={perCm} min={0} onChange={e => setPerCm(e.target.value)} inputMode="numeric" style={{ maxWidth: 110 }} aria-label="Цена за см" />
+            {ptypes.map(k => <button key={k} type="button" className={'rsk-chip' + (perCmN === (prices as any)[k] ? ' on' : '')} onClick={() => setPerCm(String((prices as any)[k]))}>{PT_LABEL[k]} {(prices as any)[k]}{k === curPT && !active ? <small> клиент</small> : null}</button>)}
+          </div>
+        </div>
+
+        {/* 2. Цвет и 3. Размер листа */}
+        <div className="rsk-card">
+          <div className="rsk-stitle">2. Цвет листа</div>
+          <div className="rsk-chips">{colors.map(([k, n]) => <button key={k} type="button" className={'rsk-chip' + (k === color ? ' on' : '')} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}>{k} <small>{n} л.</small></button>)}
+            {S && !colors.length && <span className="rsk-note">на складе Нипы листов нет</span>}</div>
+          <div className="rsk-stitle" style={{ marginTop: 12 }}>3. Размер листа</div>
+          <div className="rsk-half">{(['2', '2.5'] as const).map(z => <button key={z} type="button" className={'rsk-tog' + (z === size ? ' on' : '')} onClick={() => { setSize(z); resetPlan() }}>{SZ[z]}{z === '2' ? ' · стандарт' : ''} <small style={{ color: '#64748b' }}>{stockOf(color, z)} л.</small></button>)}</div>
+        </div>
 
         <div className="rsk-card">
           <div className="rsk-stitle">Настройки</div>
-          <div className="rsk-settings">
-            <div className="rsk-field"><label>Цена за см</label><input type="number" value={perCm} min={0} onChange={e => setPerCm(e.target.value)} inputMode="numeric" /></div>
+          <div className="rsk-settings5">
             <div className="rsk-field"><label>Лист, см</label><input type="number" value={sheetLen} min={1} onChange={e => setSheetLen(e.target.value)} inputMode="decimal" /></div>
             <div className="rsk-field"><label>Зазор, см</label><input type="number" value={gap} min={0} step={0.1} onChange={e => setGap(e.target.value)} inputMode="decimal" /></div>
-          </div>
-          <div className="rsk-settings" style={{ marginTop: 10 }}>
             <div className="rsk-field"><label>Допуск, мм</label><input type="number" value={tol} min={0} max={20} step={1} onChange={e => setTol(e.target.value)} inputMode="numeric" title="на столько можно изменить размер детали. Больше калькулятор не режет" /></div>
-            <div className="rsk-field"><label>Расширять до, мм</label><input type="number" value={grow} min={0} max={50} step={1} onChange={e => setGrow(e.target.value)} inputMode="numeric" title="остаток меньше этого не режем, а раскидываем по деталям — лист уходит в ноль" /></div>
-            <div className="rsk-field"><label>Полезный остаток, см</label><input type="text" value={useful} onChange={e => setUseful(e.target.value)} title="какие остатки нужны в дело. Несколько — через запятую: 8, 9, 11. Дробные — через точку: 8.5" /></div>
+            <div className="rsk-field"><label>Расширять, мм</label><input type="number" value={grow} min={0} max={50} step={1} onChange={e => setGrow(e.target.value)} inputMode="numeric" title="остаток меньше этого не режем, а раскидываем по деталям — лист уходит в ноль" /></div>
+            <div className="rsk-field"><label>Полезный, см</label><input type="text" value={useful} onChange={e => setUseful(e.target.value)} title="какие остатки нужны в дело. Несколько — через запятую: 8, 9, 11. Дробные — через точку: 8.5" /></div>
           </div>
         </div>
 
         {warnMsg && <div ref={warnRef} className="rsk-warn">{warnMsg}</div>}
 
+        <div className="rsk-stitle" style={{ padding: '0 4px' }}>4. Раскрой</div>
         <div className="rsk-grid-head"><div>№</div><div>см</div><div>шт</div><div>₸/шт</div><div>Сумма</div><div></div></div>
         <div className="rsk-row-list">
           {rows.map((r, i) => (
-            <div key={r.id} className="rsk-row">
-              <div className="rsk-row-no">{i + 1}</div>
-              <input data-rsk={`cm-${r.id}`} type="number" min={0} step={0.1} value={r.cm} placeholder="0" inputMode="decimal" enterKeyHint="next"
-                onChange={e => setRow(r.id, { cm: e.target.value, manual: false })} onKeyDown={e => navKey(e, r.id, 'cm')} />
-              <input data-rsk={`qty-${r.id}`} type="number" min={0} step={1} value={r.qty} placeholder="0" inputMode="numeric" enterKeyHint="next"
-                onChange={e => setRow(r.id, { qty: e.target.value })} onKeyDown={e => navKey(e, r.id, 'qty')} />
-              <input type="number" min={0} className={r.manual ? 'manual' : ''} value={r.manual ? r.price : (Number(r.cm) > 0 ? String(priceOf(r)) : '')} placeholder="0" inputMode="decimal" enterKeyHint="next"
-                onChange={e => setRow(r.id, { price: e.target.value, manual: e.target.value.trim() !== '' })} onKeyDown={e => navKey(e, r.id, 'price')} />
-              <div className="rsk-sum">{fmt(sumOf(r))}</div>
-              <button className="rsk-del" onClick={() => delRow(r.id)} aria-label="Удалить строку">×</button>
+            <div key={r.id}>
+              {r.name && <div className="rsk-rowname">{r.name}</div>}
+              <div className="rsk-row">
+                <div className="rsk-row-no">{i + 1}</div>
+                <input data-rsk={`cm-${r.id}`} type="number" min={0} step={0.1} value={r.cm} placeholder="0" inputMode="decimal" enterKeyHint="next"
+                  onChange={e => setRow(r.id, { cm: e.target.value, manual: false })} onKeyDown={e => navKey(e, r.id, 'cm')} />
+                <input data-rsk={`qty-${r.id}`} type="number" min={0} step={1} value={r.qty} placeholder="0" inputMode="numeric" enterKeyHint="next"
+                  onChange={e => setRow(r.id, { qty: e.target.value })} onKeyDown={e => navKey(e, r.id, 'qty')} />
+                <input type="number" min={0} className={r.manual ? 'manual' : ''} value={r.manual ? r.price : (Number(r.cm) > 0 ? String(priceOf(r)) : '')} placeholder="0" inputMode="decimal" enterKeyHint="next"
+                  onChange={e => setRow(r.id, { price: e.target.value, manual: e.target.value.trim() !== '' })} onKeyDown={e => navKey(e, r.id, 'price')} />
+                <div className="rsk-sum">{fmt(sumOf(r))}</div>
+                <button className="rsk-del" onClick={() => delRow(r.id)} aria-label="Удалить строку">×</button>
+              </div>
             </div>
           ))}
         </div>
-
         <div className="rsk-half">
           <button className="rsk-btn rsk-add" onClick={addRow}>+ СТРОКА</button>
           <button className="rsk-btn rsk-clear" onClick={clearAll}>🗑️ ОЧИСТИТЬ</button>
         </div>
-
         <div className="rsk-total"><div className="rsk-total-label">ИТОГО:</div><div className="rsk-total-sum">{fmt(grand)} ₸</div></div>
-
         <button className="rsk-btn rsk-cut" onClick={startCalc} style={{ marginTop: 12 }}>📐 РАССЧИТАТЬ РАСКРОЙ</button>
-        <button className="rsk-btn rsk-order" onClick={makeCheck}>🧾 СОЗДАТЬ ЧЕК</button>
 
         {plan && view && totals && (
           <div ref={cutRef}>
             <div className="rsk-tcard">
-              <div className="hd">{plan.title}</div>
+              <div className="hd">{plan.title} · {color} · {SZ[size]}</div>
               <div className="rsk-tgrid" style={{ gridTemplateColumns: `repeat(${plan.adjust ? 4 : 3},1fr)` }}>
                 <div><div className="lbl">Листов ({cmOf(totals.SL)} см)</div><div className="val">{totals.n}</div></div>
                 <div><div className="lbl">В ноль</div><div className="val">{totals.zero}</div></div>
                 {plan.adjust
-                  ? <>
-                      <div><div className="lbl">В дело</div><div className="val">{cmOf(totals.good)} см</div></div>
-                      <div><div className="lbl">Мусор</div><div className="val" style={{ color: totals.scrap ? '#fecaca' : '#bbf7d0' }}>{cmOf(totals.scrap)} см</div></div>
-                    </>
+                  ? <><div><div className="lbl">В дело</div><div className="val">{cmOf(totals.good)} см</div></div>
+                      <div><div className="lbl">Мусор</div><div className="val" style={{ color: totals.scrap ? '#fecaca' : '#bbf7d0' }}>{cmOf(totals.scrap)} см</div></div></>
                   : <div><div className="lbl">Остаток</div><div className="val">{cmOf(totals.scrap)} см</div></div>}
               </div>
             </div>
@@ -228,90 +462,137 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               <button className="rsk-btn" onClick={() => workRemnants(true)} style={{ background: '#0284c7', color: '#fff', fontSize: 14 }}>🔀 2.3 С ПЕРЕСТАНОВКОЙ</button>
             </div>
             <div className="rsk-cutbody">
-              <div className="rsk-legend">
-                {plan.items.map((it, i) => <span key={i} className="rsk-leg"><span className="dot" style={{ background: it.color }} />{it.w} см × {it.q} шт</span>)}
-              </div>
+              <div className="rsk-legend">{plan.items.map((it, i) => <span key={i} className="rsk-leg"><span className="dot" style={{ background: it.color }} />{it.w} см × {it.q} шт</span>)}</div>
               <div className="rsk-sheets">
                 {view.map((sh, i) => {
-                  const SL = plan.s.SL, s = plan.s
-                  let si = 0
+                  const SL = plan.s.SL, s = plan.s; let si = 0
                   const changed: Record<string, number> = {}; let same = 0
-                  if (sh.D) sh.cuts.forEach((arr, ii) => arr.forEach(len => {
-                    const w0 = Math.round(plan.items[ii].w * 10)
-                    if (len === w0) { same++; return }
-                    const k = w0 + '|' + len; changed[k] = (changed[k] || 0) + 1
-                  }))
+                  if (sh.D) sh.cuts.forEach((arr, ii) => arr.forEach(len => { const w0 = Math.round(plan.items[ii].w * 10); if (len === w0) { same++; return } const k = w0 + '|' + len; changed[k] = (changed[k] || 0) + 1 }))
                   const U = sh.kind === 'dirty' ? s.useful.find(u => u >= sh.rem) : undefined
+                  const t = tailOf(sh)
                   return (
                     <div key={i} className="rsk-sheet">
                       <div className="rsk-shlbl">
                         <span>Лист {i + 1}</span>
                         {sh.rem === 0 ? <span className="ob zero">в ноль</span>
-                          : sh.kind === 'useful' ? <span className="ob zero">{cmOf(sh.good)} см → в дело</span>
-                          : sh.kind === 'part' ? <span className="ob zero">{sh.pieces.map(cmOf).join(' + ')} в дело<span style={{ color: '#f87171' }}> · мусор {cmOf(sh.scrap)}</span></span>
-                          : <span className="ob">остаток {cmOf(sh.rem)} см</span>}
+                          : [...sh.pieces, ...(t >= MIN_KEEP ? [t] : [])].length ? <span className="ob zero">{[...sh.pieces, ...(t >= MIN_KEEP ? [t] : [])].map(cmOf).join(' + ')} → остаток{t > 0 && t < MIN_KEEP ? <span style={{ color: '#f87171' }}> · мусор {cmOf(t)}</span> : null}</span>
+                          : <span className="ob">мусор {cmOf(t)} см</span>}
                       </div>
                       <div className="rsk-bar">
-                        {sh.cuts.map((arr, ii) => arr.map((len, k) => {
-                          const first = si++ === 0
-                          return <div key={`${ii}-${k}`} className="rsk-seg" title={`режем ${cmOf(len)} см` + (len !== Math.round(plan.items[ii].w * 10) ? ` (из ${plan.items[ii].w})` : '')}
-                            style={{ width: `${len / SL * 100}%`, background: plan.items[ii].color, borderLeft: first ? undefined : '1px solid rgba(15,23,42,.35)' }}>{len / SL > 0.06 ? cmOf(len) : ''}</div>
-                        }))}
-                        {sh.pieces.map((u, k) => <div key={'u' + k} className="rsk-seg" title={'полезный остаток ' + cmOf(u) + ' см'}
-                          style={{ width: `${u / SL * 100}%`, background: '#166534', color: '#bbf7d0', borderLeft: '1px solid #0f172a' }}>{u / SL > 0.05 ? cmOf(u) : ''}</div>)}
-                        {sh.scrap > 0 && <div className="rsk-waste" style={{ width: `${sh.scrap / SL * 100}%` }}>{sh.scrap / SL > 0.05 ? cmOf(sh.scrap) : ''}</div>}
+                        {sh.cuts.map((arr, ii) => arr.map((len, k) => { const first = si++ === 0
+                          return <div key={`${ii}-${k}`} className="rsk-seg" title={`режем ${cmOf(len)} см`} style={{ width: `${len / SL * 100}%`, background: plan.items[ii].color, borderLeft: first ? undefined : '1px solid rgba(15,23,42,.35)' }}>{len / SL > 0.06 ? cmOf(len) : ''}</div> }))}
+                        {sh.pieces.map((u, k) => <div key={'u' + k} className="rsk-seg" style={{ width: `${u / SL * 100}%`, background: '#166534', color: '#bbf7d0', borderLeft: '1px solid #0f172a' }}>{u / SL > 0.05 ? cmOf(u) : ''}</div>)}
+                        {t > 0 && <div className={t >= MIN_KEEP ? 'rsk-seg rsk-keep' : 'rsk-waste'} style={{ width: `${t / SL * 100}%` }}>{t / SL > 0.05 ? cmOf(t) : ''}</div>}
                       </div>
                       {plan.adjust && sh.kind === 'dirty' && s.useful.length > 0 && sh.pcs > 0 && (
                         <div style={{ fontSize: 11, color: '#fca5a5', marginTop: 2 }}>
                           {U ? <>чтобы остаток стал <b>{cmOf(U)} см</b> — снять <b>{Math.ceil((U - sh.rem) / sh.pcs)} мм</b> с каждой из {sh.pcs} дет., а допуск {s.tol} мм</>
                              : <>остаток меньше самого мелкого полезного размера ({cmOf(s.useful[0])} см) — в дело не идёт</>}
-                        </div>
-                      )}
+                        </div>)}
                       {sh.D !== 0 && (
                         <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
                           {sh.D < 0 ? 'расширить ' : 'заузить '}
-                          {Object.entries(changed).map(([k, v], j) => {
-                            const [w0, len] = k.split('|').map(Number)
-                            return <span key={k}>{j ? ' · ' : ''}<b style={{ color: sh.D < 0 ? '#5eead4' : '#fcd34d' }}>{v} шт</b>: {cmOf(w0)} → <b>{cmOf(len)}</b></span>
-                          })}
+                          {Object.entries(changed).map(([k, v], j) => { const [w0, len] = k.split('|').map(Number); return <span key={k}>{j ? ' · ' : ''}<b style={{ color: sh.D < 0 ? '#5eead4' : '#fcd34d' }}>{v} шт</b>: {cmOf(w0)} → <b>{cmOf(len)}</b></span> })}
                           {same ? ` · остальные ${same} шт по размеру` : ''}
-                        </div>
-                      )}
+                        </div>)}
                     </div>
                   )
                 })}
               </div>
-              <div style={{ marginTop: 10 }}>
-                {remBox?.hasGood && <><div style={{ fontSize: 11, color: '#4ade80', marginBottom: 2 }}>♻️ Полезные остатки</div>{remBox.good}</>}
-                {remBox?.hasScrap && <><div style={{ fontSize: 11, color: '#f87171', margin: '8px 0 2px' }}>🗑️ {plan.adjust ? 'Мусор' : 'Остатки'} — {totals.dirty} {plural(totals.dirty, 'лист', 'листа', 'листов')}</div>{remBox.scrap}</>}
-                {!remBox?.hasGood && !remBox?.hasScrap && <span style={{ fontSize: 11, color: '#4ade80' }}>Чисто: все листы в ноль или в дело!</span>}
-              </div>
             </div>
+
+            {/* 5. Остатки листа — сделать изделие или отложить */}
+            {stage === 'rem' && rl.length > 0 && <div ref={remRef} className="rsk-card" style={{ marginTop: 12 }}>
+              <div className="rsk-stitle" style={{ color: '#fbbf24' }}>5. Остатки листа — сделать изделие или отложить</div>
+              <div className="rsk-note">Лист должен быть обработан. Из каждого остатка делаем изделие — стандарт или свой размер — либо кладём в «Отложенные» и обрабатываем сегодня же. Что не поместилось — в списание.</div>
+              {rl.map((r, i) => { const free = rFree(r), done = rDone(r)
+                return <div key={i} className={'rsk-rcard' + (done ? ' ok' : '')}>
+                  <div className="rsk-shlbl" style={{ marginBottom: 6 }}><span><b style={{ color: '#f8fafc', fontSize: 15 }}>{r.cnt > 1 ? 'Листы ' + rng(r.ks) : 'Лист ' + (r.ks[0] + 1)} · остаток {cmOf(r.w)} см{r.cnt > 1 ? ' × ' + r.cnt : ''}</b></span>
+                    {r.keep ? <span className="ob zero">в отложенные</span> : !done ? <span className="ob">не обработан</span> : free <= 0 ? <span className="ob zero">в ноль</span> : r.keepRest && free >= MIN_KEEP ? <span className="ob zero">ост. {cmOf(free)} → в отложенные</span> : <span className="ob">{cmOf(free)} см → списание</span>}</div>
+                  {!r.keep && <RemEditor r={r} std={std} onWarn={warn} onChange={alloc => setRem(i, { alloc, keep: false })} />}
+                  <div className="rsk-half" style={{ marginTop: 6 }}>
+                    {!r.keep && r.alloc.length > 0 && free >= MIN_KEEP ? <button type="button" className={'rsk-tog' + (r.keepRest ? ' on' : '')} onClick={() => setRem(i, { keepRest: !r.keepRest })}>Остаток {cmOf(free)} в отложенные</button> : <span />}
+                    <button type="button" className={'rsk-tog' + (r.keep ? ' on' : '')} onClick={() => setRem(i, r.keep ? { keep: false } : { keep: true, alloc: [], keepRest: false })}>{r.keep ? 'В отложенных' : 'В отложенные'}</button>
+                  </div>
+                </div> })}
+            </div>}
+
+            <div className="rsk-card" style={{ marginTop: 12 }}>
+              <div className="rsk-stitle">Оплата (в чек мастеру)</div>
+              <div className="rsk-three">{Object.entries(PAY).map(([k, l]) => <button key={k} type="button" className={'rsk-tog' + (pay === k ? ' on' : '')} onClick={() => setPay(k)}>{l}</button>)}</div>
+            </div>
+
+            {!ask && <button className="rsk-btn rsk-order" onClick={onAccept}>{stage === 'cut' && rl.length ? 'Далее — обработать остатки' : '🚀 Запустить'}</button>}
+            {ask && <div className="rsk-confirm">
+              <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8 }}>Запустить раскрой?</div>
+              <div className="rsk-ln"><span>Листы {color} · {SZ[size]}</span><b className="neg">−{view.length} (останется {stockOf(color, size) - view.length})</b></div>
+              {ro?.made.map((m, i) => <div key={i} className="rsk-ln"><span>В запас: {m.name} {color}{m.custom || /^изделие/i.test(m.name) ? ' ' + cmOf(m.w) + ' см' : ''}</span><b className="pos">+{m.n} шт</b></div>)}
+              {ro && ro.keptW.length > 0 && <div className="rsk-ln"><span>В отложенные — обработать сегодня</span><b className="pos">{grp(ro.keptW)} см</b></div>}
+              {ro && ro.scrapRem > 0 && <div className="rsk-ln"><span>Списание из остатков</span><b>{cmOf(ro.scrapRem)} см</b></div>}
+              {trash.length > 0 && <div className="rsk-ln"><span>В мусор (меньше 4 см)</span><b>{grp(trash)} см</b></div>}
+              <div className="rsk-ln"><span>Клиент</span><b>{who()}</b></div>
+              <div className="rsk-ln"><span>Сумма · оплата</span><b>{fmt(grand)} ₸ · {PAY[pay]}</b></div>
+              <div className="rsk-ln"><span>Мастеру</span><b>{active ? `в карточку ${active.cardId}` : grand > 0 ? 'новая карточка ЗК' : '—'}</b></div>
+              <div className="rsk-half" style={{ marginTop: 10 }}>
+                <button className="rsk-btn rsk-clear" onClick={() => setAsk(false)}>✕ Нет</button>
+                <button className="rsk-btn rsk-order" disabled={sending} onClick={doLaunch}>{sending ? '⏳ Запускаю…' : '✓ Да, запустить'}</button>
+              </div>
+            </div>}
           </div>
         )}
 
-        {check && (
-          <div ref={checkRef} className="rsk-check">
-            <div className="rsk-check-header">Товарный чек</div>
-            <div className="rsk-check-time">{check.time}</div>
-            <div className="rsk-check-div" />
-            {check.lines.map(l => (
-              <div key={l.n} className="rsk-check-item">
-                <div className="nm"><b>{l.n}.</b> {l.cm ? l.cm + ' см · ' : ''}{l.qty} шт × {fmt(l.price)} ₸</div>
-                <div className="sm">{fmt(l.sum)} ₸</div>
-              </div>
-            ))}
-            {check.note && <div className="rsk-check-note">{check.note}</div>}
-            <div className="rsk-check-div" />
-            <div className="rsk-check-total"><div className="lb">ИТОГО К ОПЛАТЕ:</div><div className="sm">{fmt(check.grand)} ₸</div></div>
-            <button className="rsk-btn rsk-print" onClick={() => window.print()}>🖨️ РАСПЕЧАТАТЬ</button>
-          </div>
-        )}
+        {/* Журнал дня: что запущено, чеки, отмена */}
+        <div className="rsk-card" style={{ marginTop: 16 }}>
+          <div className="rsk-dhd"><b>Запущено сегодня</b><span className="rsk-dcnt">{runs.filter(r => !r.undone).length}</span></div>
+          {!runs.length && <div className="rsk-note">Пока ничего — нажмите «Запустить» выше</div>}
+          {runs.map(r => <div key={r.id} style={{ marginTop: 8, opacity: r.undone ? 0.5 : 1 }}>
+            <div className="rsk-ditem"><div><b>{r.number}</b> · {new Date(r.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} · {r.color} · {SZ[r.size]} · листов {r.sheets}
+              <small>{r.cardId ? 'заказ ' + r.cardId : 'без заказа'}{r.plan?.prodNumber ? ' · в запас ' + r.plan.prodNumber : ''} · {r.by}{r.undone ? ' · ОТМЕНЁН' : ''}</small></div>
+              {r.plan?.tkt && <button type="button" className="rsk-small" onClick={() => setTktOpen(tktOpen === r.id ? null : r.id)}>{tktOpen === r.id ? 'Скрыть' : 'Чеки'}</button>}</div>
+            {tktOpen === r.id && r.plan?.tkt && <div className="rsk-tkts" data-id={r.id}><SaleTicket t={r.plan.tkt} no={r.number} /><ProdTicket t={r.plan.tkt} no={r.number} /></div>}
+            {tktOpen === r.id && <button className="rsk-btn rsk-print" onClick={() => printTicket(r.id)}>🖨️ Распечатать чеки</button>}
+            {!r.undone && (undoAsk === r.id
+              ? <div className="rsk-half" style={{ marginTop: 6 }}><button className="rsk-btn rsk-clear" onClick={() => setUndoAsk(null)}>✕ Нет</button><button className="rsk-btn rsk-del2" disabled={sending} onClick={() => doUndo(r.id)}>✓ Да, отменить {r.number}</button></div>
+              : <button type="button" className="rsk-small" style={{ marginTop: 6 }} onClick={() => setUndoAsk(r.id)}>↩ Отменить раскрой</button>)}
+          </div>)}
+        </div>
       </div>
     </div>
   )
 }
 
+// ── Чеки на ленту 7 см (≈80 мм) ──
+const L = ({ a, b }: { a: React.ReactNode; b: React.ReactNode }) => <div className="l"><span>{a}</span><span>{b}</span></div>
+function SaleTicket({ t, no }: { t: any; no: string }) {
+  const tot = sum(t.lines.map((l: any) => l.q * l.price))
+  return <div className="rsk-tkt">
+    <div className="c"><b>НИПА ЛИСТОГИБ</b></div><div className="c big">ЧЕК ПРОДАЖИ</div>
+    <div className="c">№ {no} · {t.date} {t.time}</div>{t.src && <div className="c">по заказу {t.src}</div>}<hr />
+    <div>Клиент: <b>{t.who}</b></div><div>Цвет {t.color} · лист {SZ[t.size]}</div><L a="Цена за см" b={fmt(t.perCm) + ' ₸'} /><hr />
+    {t.lines.map((l: any, i: number) => <div key={i}><div>{i + 1}. {l.name ? l.name + ' · ' : ''}{String(l.cm).replace('.', ',')} см × {l.q} шт</div><L a={<span className="ind">({fmt(l.price)} ₸/шт)</span>} b={fmt(l.q * l.price)} /></div>)}
+    <hr /><L a={<span className="big">ИТОГО</span>} b={<span className="big">{fmt(tot)} ₸</span>} /><L a="Оплата" b={(PAY[t.pay] || '').toUpperCase()} /><hr /><div className="c">Спасибо за покупку!</div>
+  </div>
+}
+function ProdTicket({ t, no }: { t: any; no: string }) {
+  const f = t.fin, tot = sum(t.lines.map((l: any) => l.q * l.price)), profit = tot - f.detail - f.scrap
+  return <div className="rsk-tkt">
+    <div className="c big">ПРОИЗВОДСТВО</div><div className="c">№ {no} · {t.date} {t.time}</div>{t.src && <div className="c">по заказу {t.src}</div>}<hr />
+    <div>Клиент: <b>{t.who}</b></div><div>Цвет <b>{t.color}</b> · лист {SZ[t.size]}</div><hr />
+    <div className="sec">РАСКРОЙ · листов {f.sheets}</div>{t.cut.map((c: string, i: number) => <div key={i} className="cut">{c}</div>)}
+    <hr /><div className="sec">СЕБЕСТОИМОСТЬ · {fmt(f.cc)} ₸/см</div>
+    <L a={`Листы ${t.color} ${f.sheets} шт × ${fmt(f.sheetOne)}`} b={fmt(f.sheetCost)} />
+    {f.stock > 0 && <L a={`В запас ${cmOf(f.stockMm)} см`} b={'−' + fmt(f.stock)} />}
+    {f.kept > 0 && <L a={`В отложенные ${cmOf(f.keptMm)} см`} b={'−' + fmt(f.kept)} />}
+    <L a="Себестоимость деталей" b={fmt(f.detail)} />
+    <L a={`Списание ${cmOf(f.scrapMm)} см × ${fmt(f.cc)}`} b={fmt(f.scrap)} />
+    <hr /><L a="Сумма чека" b={fmt(tot)} /><L a="− себестоимость" b={fmt(f.detail)} /><L a="− списание" b={fmt(f.scrap)} />
+    <L a={<span className="big">ИТОГ</span>} b={<span className="big">{fmt(profit)} ₸</span>} /><div className="c">прибыль {tot ? Math.round(profit / tot * 100) : 0}%</div>
+    {(t.made.length > 0 || t.keptW.length > 0) && <><hr /><div className="sec">В ПРОИЗВОДСТВЕННЫЙ ЗАПАС</div>
+      {t.made.map((m: any, i: number) => <L key={i} a={`${m.name} ${t.color}${m.custom || /^изделие/i.test(m.name) ? ' ' + cmOf(m.w) + ' см' : ''}`} b={m.n + ' шт'} />)}
+      {t.keptW.length > 0 && <L a="В отложенные" b={grp(t.keptW) + ' см'} />}</>}
+    <div style={{ marginTop: 10 }}>Мастер: ________</div>
+  </div>
+}
 // Стили — из калькулятора, с приставкой rsk-, чтобы не задеть остальные экраны.
 const CSS = `
 .rsk-body *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
@@ -381,11 +662,65 @@ const CSS = `
 .rsk-check-total{display:flex;justify-content:space-between;align-items:center;margin-top:12px}
 .rsk-check-total .lb{font-size:15px;font-weight:800;color:#0f172a}
 .rsk-check-total .sm{font-size:22px;font-weight:900;color:#16a34a}
+.rsk-btn:disabled{opacity:.5}
+.rsk-ok{background:#064e3b;border:1px solid #10b981;color:#bbf7d0;padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:10px}
+.rsk-note{font-size:12px;color:#94a3b8;margin:4px 0;line-height:1.4}
+.rsk-dhd{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.rsk-dhd b{font-size:15px}
+.rsk-dcnt{background:#f59e0b;color:#0f172a;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:800}
+.rsk-ditem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #334155}
+.rsk-ditem small,.rsk-ogrp small{display:block;color:#64748b;font-size:11px;margin-top:2px}
+.rsk-ogrp{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#0f172a;border-radius:10px;padding:8px 10px;margin-top:6px}
+.rsk-small{border:none;background:#334155;color:#e2e8f0;border-radius:9px;padding:8px 12px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap}
+.rsk-act{background:#1e3a8a;border:1px solid #3b82f6;color:#dbeafe;border-radius:12px;padding:10px 12px;font-size:13px;margin-bottom:12px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.rsk-tog{height:44px;border:2px solid #334155;background:#0f172a;color:#cbd5e1;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;width:100%}
+.rsk-tog.on{border-color:#38bdf8;background:#0c4a6e;color:#fff}
+.rsk-three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.rsk-body input.rsk-left{text-align:left;padding:0 12px;font-size:15px;font-weight:500}
+.rsk-ptrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rsk-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.rsk-chip{border:1.5px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:9px;padding:7px 10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;display:inline-flex;gap:5px;align-items:center}
+.rsk-chip.on{border-color:#38bdf8;background:#0c4a6e}
+.rsk-chip small{color:#94a3b8;font-weight:600}
+.rsk-chip .lf{color:#f87171;font-size:11px;font-weight:800}
+.rsk-chip .lf.z,.rsk-combo b.z{color:#4ade80}
+.rsk-cmb{margin-top:6px;display:grid;gap:5px}
+.rsk-combo{display:flex;justify-content:space-between;gap:8px;border:1.5px dashed #475569;background:#0f172a;color:#e2e8f0;border-radius:9px;padding:7px 10px;font-size:13px;cursor:pointer;font-family:inherit;text-align:left}
+.rsk-combo b{color:#f87171;white-space:nowrap}
+.rsk-cust{display:grid;grid-template-columns:1fr 70px auto;gap:6px;margin-top:6px}
+.rsk-cust input{height:40px;font-size:15px}
+.rsk-al{display:grid;grid-template-columns:1fr 34px 34px 34px auto 30px;gap:5px;align-items:center;font-size:13px;margin-bottom:4px}
+.rsk-al b{text-align:center}
+.rsk-step{height:34px;border:none;background:#334155;color:#fff;border-radius:8px;font-size:18px;font-weight:800;cursor:pointer}
+.rsk-x{height:30px;border:none;background:transparent;color:#f87171;font-size:16px;cursor:pointer}
+.rsk-rcard{background:#0f172a;border:1.5px solid #b45309;border-radius:12px;padding:10px;margin-top:8px}
+.rsk-rcard.ok{border-color:#10b981}
+.rsk-keep{background:#166534!important;color:#bbf7d0!important;border-left:1px solid #0f172a}
+.rsk-settings5{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.rsk-settings5 input{height:42px;font-size:15px}
+.rsk-settings5 label{font-size:10px}
+.rsk-rowname{font-size:11px;color:#94a3b8;padding:0 8px 2px}
+.rsk-confirm{background:#1e293b;border:2px solid #10b981;border-radius:14px;padding:14px;margin-top:6px}
+.rsk-ln{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:4px 0;border-bottom:1px dashed #334155}
+.rsk-ln b{white-space:nowrap}
+.rsk-ln .neg{color:#f87171}
+.rsk-ln .pos{color:#4ade80}
+.rsk-del2{background:#b91c1c;color:#fff}
+.rsk-tkts{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
+.rsk-tkt{background:#fff;color:#111;width:280px;padding:10px 8px;font-family:"Courier New",monospace;font-size:12px;line-height:1.35;border-radius:4px}
+.rsk-tkt .c{text-align:center}
+.rsk-tkt .big{font-size:15px;font-weight:800}
+.rsk-tkt hr{border:none;border-top:1px dashed #555;margin:6px 0}
+.rsk-tkt .l{display:flex;justify-content:space-between;gap:6px}
+.rsk-tkt .ind{padding-left:12px}
+.rsk-tkt .sec{font-weight:800;margin-top:2px}
+.rsk-tkt .cut{font-size:11px}
+@media(max-width:480px){.rsk-settings5{gap:4px}.rsk-settings5 input{font-size:14px;height:40px;padding:0 2px}.rsk-settings5 label{font-size:9px;min-height:22px;line-height:1.2}}
 @media print{
   body *{visibility:hidden}
-  .rsk-check,.rsk-check *{visibility:visible}
+  .rsk-tkts[data-print="1"],.rsk-tkts[data-print="1"] *{visibility:visible}
   .rsk-body{background:#fff;padding:0}
-  .rsk-check{position:absolute;left:0;top:0;width:100%;margin:0;box-shadow:none;border-radius:0;padding:0}
-  .rsk-check::after,.rsk-print{display:none!important}
+  .rsk-tkts[data-print="1"]{position:absolute;left:0;top:0;display:block}
+  .rsk-tkts[data-print="1"] .rsk-tkt{width:72mm;border-radius:0;page-break-after:always;padding:0 2mm}
 }
 `

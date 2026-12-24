@@ -179,7 +179,10 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
   // остаток ≥4 см → в обрезь. Это уже построенная связка изделие↔лист (consumeForCut/optimizeCut),
   // поэтому в сам документ производства сырьё строками не пишем — иначе расход задвоится.
   let consumed: any = null
-  try {
+  // ЛИСТ УЖЕ СПИСАЛ РАСКРОЙ (слово владельца 24.12.2026: «раскрой списывает, карточка — нет»). Карточку завёл или
+  // взял в работу кабинет «Приёмка / Раскрой» — в журнале запись 'raskroy'. Второй раз лист не снимаем.
+  const cutByRaskroy = await (await import('./raskroy.service')).cutByRaskroy(cardId)
+  if (!cutByRaskroy) try {
     const { consumeForCut } = await import('./material.service')
     consumed = await consumeForCut(prodOrgId, made)   // лист — со склада материала ПРОИЗВОДИТЕЛЯ
   } catch { /* нехватка листов не должна ронять выпуск */ }
@@ -190,7 +193,7 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
   const doc = await createProduction({ orgId: prodOrgId, warehouseId: wh.id, inputs: [], outputs, date: date || undefined, comment: `Производство изделий · заявка ${cardId}` } as any)
   const cut = consumed
     ? ` · листов: ${consumed.sheets}, обрезь: ${consumed.remnants}` + (consumed.shortfall ? `, не хватило: ${consumed.shortfall}` : '')
-    : ''
+    : cutByRaskroy ? ' · лист списан раскроем' : ''
   await repo.insertHistory({
     cardId, action: 'produce',
     detail: `Внесено в базу: ${outputs.length} изделий${created ? ` (новых товаров: ${created})` : ''}${skipped ? ` · без цвета пропущено: ${skipped}` : ''}${cut} · ${doc.number}`,
@@ -202,7 +205,8 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
 // Производство НА ЗАПАС (без карточки, без покупателя, без оплаты): мастер указывает что и
 // сколько сделано → выпуск прямо на склад Нипы. Материал списывается раскроем. В Кассе дня
 // попадает в «производство в запас» (docs type='production' output). Себестоимость — доля листа.
-export async function produceToStock(orgId: string, items: { name?: string; color?: string; cm?: number | string; qty: number | string; productId?: string | null }[], actor?: Session | null, date?: string) {
+// opts.noCut — лист уже списан (изделия из остатка раскроя), opts.comment — подпись документа.
+export async function produceToStock(orgId: string, items: { name?: string; color?: string; cm?: number | string; qty: number | string; productId?: string | null }[], actor?: Session | null, date?: string, opts?: { noCut?: boolean; comment?: string }) {
   const wh = await refsRepo.centralWarehouse(orgId)
   if (!wh) return { ok: false as const, error: 'Не найден склад производителя' }
   const outputs: any[] = []
@@ -233,9 +237,10 @@ export async function produceToStock(orgId: string, items: { name?: string; colo
   }
   if (!outputs.length) return { ok: false as const, error: skipped ? 'Изделие без цвета/длины — укажите РАЛ и см' : foreign ? 'Это покупной товар: на склад он встаёт приходной накладной, а не производством' : 'Нет позиций для выпуска', skipped }
   let consumed: any = null
-  try { const { consumeForCut } = await import('./material.service'); consumed = await consumeForCut(orgId, made) } catch { /* нехватка листов не роняет выпуск */ }
-  const doc = await createProduction({ orgId, warehouseId: wh.id, inputs: [], outputs, comment: 'Производство на запас (склад)', date } as any)
-  return { ok: true as const, number: doc.number, produced: outputs.length, created, skipped, consumed }
+  if (!opts?.noCut) try { const { consumeForCut } = await import('./material.service'); consumed = await consumeForCut(orgId, made) } catch { /* нехватка листов не роняет выпуск */ }
+  // Комментарий содержит «запас» — по нему «Касса дня» и месячная сверка листов находят выпуск на запас.
+  const doc = await createProduction({ orgId, warehouseId: wh.id, inputs: [], outputs, comment: opts?.comment || 'Производство на запас (склад)', date } as any)
+  return { ok: true as const, number: doc.number, docId: (doc as any).id as string | undefined, produced: outputs.length, created, skipped, consumed }
 }
 
 // Орг, чей склад производит: если у позиций есть поставщик-филиал, берём орг этого филиала.

@@ -155,6 +155,58 @@ export async function consumeForCut(orgId: string, positions: any[], dry = false
   return summary
 }
 
+// ── КАБИНЕТ «ПРИЁМКА / РАСКРОЙ» (24.12.2026) ──
+// Лист 1,25×2 м или 1,25×2,5 м — по длине куска. Цвет — тот же ключ, что у раскроя карточки (consumeForCut):
+// RAL, «… матовый» по имени листа, декор по названию. Иначе раскрой спишет один лист, а карточка — другой.
+export const sizeOfLength = (lengthCm: any) => Number(lengthCm) >= 240 ? '2.5' : '2'
+async function sheetPieces(orgId: string) {
+  const refs = await import('../repositories/refs.repo')
+  const prods: any[] = await refs.listProducts()
+  const nameById = new Map(prods.map(p => [p.id, p.name as string]))
+  return (await repo.listMaterialPieces(orgId)).filter((p: any) => p.kind === 'sheet')
+    .map((p: any) => ({ id: p.id as string, qty: Number(p.qty), at: new Date(p.createdAt).getTime(), key: pieceKey(p, nameById.get(p.productId) || ''), size: sizeOfLength(p.lengthCm), name: nameById.get(p.productId) || '' }))
+    .sort((a, b) => a.at - b.at)   // FIFO
+}
+export async function sheetsForRaskroy(orgId: string) {
+  const map = new Map<string, { key: string; size: string; qty: number; names: string[] }>()
+  for (const p of await sheetPieces(orgId)) {
+    if (!p.key) continue
+    const k = p.key + '|' + p.size
+    const g = map.get(k) || { key: p.key, size: p.size, qty: 0, names: [] }
+    g.qty += p.qty; if (p.name && !g.names.includes(p.name)) g.names.push(p.name)
+    map.set(k, g)
+  }
+  return Array.from(map.values()).sort((a, b) => b.qty - a.qty)
+}
+// Снять РОВНО count целых листов цвета key и размера size (FIFO). Не хватает — ничего не снимаем.
+export async function takeSheetsExact(orgId: string, key: string, size: string, count: number) {
+  const pieces = (await sheetPieces(orgId)).filter(p => p.key === key && p.size === size && p.qty > 0)
+  const have = pieces.reduce((a, p) => a + p.qty, 0)
+  if (count <= 0) return { ok: true as const, taken: [] as { id: string; qty: number }[], have }
+  if (have < count) return { ok: false as const, error: `Листов ${key} ${size === '2.5' ? '1,25×2,5' : '1,25×2'} м не хватает: на складе ${have}, нужно ${count}`, have }
+  const taken: { id: string; qty: number }[] = []
+  let need = count
+  for (const p of pieces) {
+    if (need <= 0) break
+    const t = Math.min(need, p.qty)
+    await repo.updateMaterialQty(p.id, p.qty - t)
+    taken.push({ id: p.id, qty: t }); need -= t
+  }
+  return { ok: true as const, taken, have }
+}
+// Вернуть снятые куски (отмена раскроя) — ровно в те же строки склада.
+export async function returnTaken(orgId: string, taken: { id: string; qty: number }[]) {
+  const all = await repo.listMaterialPieces(orgId)
+  for (const t of taken) {
+    const p: any = all.find((x: any) => x.id === t.id)
+    if (p) await repo.updateMaterialQty(p.id, Number(p.qty) + Number(t.qty))
+  }
+}
+
+// Журнал листов (месячная сверка «листов взято»): раскрой пишет −N, отмена +N.
+export const logSheetMove = (orgId: string, color: string, qty: number, userName: string) =>
+  repo.insertMaterialLog({ orgId, color, qty, userName })
+
 // Производство В ЗАПАС (листогиб → свой склад): списать листы раскроем + приходовать
 // изделие в склад готовой продукции (по базе), пометка «собственное производство».
 export async function produceToStock(orgId: string, items: { productId?: string; name: string; widthCm?: number; qty: number }[], _actor?: any) {

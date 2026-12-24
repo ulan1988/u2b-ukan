@@ -1,0 +1,21 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { sessionFromRequest } from '@/lib/auth'
+import { raskroyOrg, processDeferred } from '@/services/raskroy.service'
+import { raskroyDeferredSchema } from '@/dto/raskroy.dto'
+import { pushSignal } from '@/lib/pusherServer'
+
+export const dynamic = 'force-dynamic'
+
+// Отложенный остаток → в запас деталей или в продажу (карточка мастеру).
+export async function POST(req: NextRequest) {
+  const s = await sessionFromRequest(req)
+  if (!s) return NextResponse.json({ error: 'Не авторизован' }, { status: 401 })
+  const orgId = await raskroyOrg(s)
+  if (!orgId) return NextResponse.json({ error: 'Нет организации-производителя' }, { status: 400 })
+  const p = raskroyDeferredSchema.safeParse(await req.json().catch(() => ({})))
+  if (!p.success) return NextResponse.json({ error: p.error.issues[0]?.message || 'Проверьте поля' }, { status: 400 })
+  const res = await processDeferred(orgId, p.data, s)
+  if (res.ok === false) return NextResponse.json(res, { status: 400 })
+  await pushSignal()
+  return NextResponse.json(res)
+}
