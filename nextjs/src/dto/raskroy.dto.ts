@@ -21,6 +21,8 @@ export const raskroyLaunchSchema = z.object({
   payment: z.enum(['kaspi', 'cash', 'none']).optional().default('none'),
   rows: z.array(row).default([]),                   // что режем на заказ (см × шт)
   toStock: z.array(item).default([]),               // изделия из остатков — в запас деталей
+  // «Остатки склад»: сколько штук заказа сделают из старых кусков — лист на них не идёт, себестоимость 0
+  fromStock: z.array(z.object({ name: z.string().optional().default(''), cm: z.coerce.number().positive(), qty: z.coerce.number().int().positive() })).default([]),
   deferred: z.array(z.object({ cm: z.coerce.number().positive(), qty: z.coerce.number().int().positive() })).default([]),
   plan: z.record(z.string(), z.any()).optional().default({}),   // всё для чеков (раскладка, себестоимость)
   clientKey: z.string().max(80).optional(),         // ключ операции — повтор не запускает второй раз

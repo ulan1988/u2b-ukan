@@ -51,6 +51,17 @@ export async function cutByRaskroy(cardId: string): Promise<boolean> {
   return marks.length > 0 && marks[marks.length - 1].action === 'raskroy'
 }
 
+// ОСТАТКИ СКЛАД (слово владельца 29.12.2026: «в себестоимость не входит»): сколько штук каждой позиции карточки
+// раскрой сделал из старых кусков. Ключ — имя позиции + ширина, см. По нему выпуск не считает им себестоимость.
+export const stockPartKey = (name: string, cm: number) => `${(name || '').trim().toLowerCase()}|${Math.round(cm * 10)}`
+export async function stockPartsOfCard(cardId: string): Promise<Map<string, number>> {
+  const m = new Map<string, number>()
+  for (const r of await repo.runsOfCard(cardId) as any[]) for (const f of r.plan?.fromStock || []) {
+    const k = stockPartKey(f.name, Number(f.cm)); m.set(k, (m.get(k) || 0) + (Number(f.qty) || 0))
+  }
+  return m
+}
+
 // ── Экран: склад листов, отложенные, заказы на раскрой, журнал дня, цены ──
 export async function state(orgId: string) {
   const { sheetsForRaskroy } = await import('./material.service')
@@ -140,6 +151,13 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
     if (!o || o.orgId !== orgId) return { ok: false as const, error: 'Карточка не найдена в книге производителя' }
     if (o.isCancelled || o.linkedDocId) return { ok: false as const, error: `${i.cardId}: карточка отменена или уже проведена` }
   }
+  // «Остатки склад»: имя позиции — как в карточке мастера; больше, чем заказано, из остатков не сделать.
+  const izdName = (cm: number) => itemName({ name: 'Изделие', color: nameColor(i.color), cm })
+  const fromStock = i.fromStock.map(f => ({ name: i.cardId && f.name ? f.name : izdName(f.cm), cm: f.cm, qty: f.qty }))
+  const stockQty = fromStock.reduce((a, f) => a + f.qty, 0)
+  const byCm = (list: { cm: number; qty: number }[], cm: number) => list.filter(x => Math.abs(x.cm - cm) < 0.01).reduce((a, x) => a + x.qty, 0)
+  const over = fromStock.find(f => byCm(fromStock, f.cm) > byCm(i.rows, f.cm))
+  if (over) return { ok: false as const, error: `Из остатков склада отмечено больше, чем в заказе: ${over.cm} см` }
   const mat = await import('./material.service')
   const take = await mat.takeSheetsExact(orgId, i.color, i.size, i.sheets)
   if (!take.ok) return { ok: false as const, error: take.error }
@@ -170,10 +188,10 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
     prodDocId = res.docId || null; prodNumber = res.number || ''
   }
   const [run] = await repo.insertRun({ orgId, number, cardId, color: i.color, size: i.size, sheets: i.sheets, taken: take.taken, prodDocId,
-    createdBy: who, plan: { ...i.plan, clientKey: i.clientKey || '', createdCard, prodNumber, payment: i.payment, pricePerCm: i.pricePerCm, rows: i.rows, toStock: i.toStock, deferred: i.deferred, clientName: i.clientName, comment: i.comment } })
+    createdBy: who, plan: { ...i.plan, clientKey: i.clientKey || '', createdCard, prodNumber, payment: i.payment, pricePerCm: i.pricePerCm, rows: i.rows, fromStock, toStock: i.toStock, deferred: i.deferred, clientName: i.clientName, comment: i.comment } })
   await repo.insertDeferred(i.deferred.map(x => ({ orgId, runId: run.id, color: i.color, size: i.size, widthCm: String(x.cm), qty: x.qty })))
   if (cardId) await orderRepo.insertHistory({ cardId, action: 'raskroy', userName: who,
-    detail: `✂ Раскрой ${number}: ${i.color}, ${sizeLabel(i.size)} — листов ${i.sheets}${prodNumber ? ` · из остатков в запас ${prodNumber}` : ''}${i.deferred.length ? ` · отложено ${i.deferred.reduce((a, x) => a + x.qty, 0)}` : ''} · лист списан раскроем` })
+    detail: `✂ Раскрой ${number}: ${i.color}, ${sizeLabel(i.size)} — листов ${i.sheets}${stockQty ? ` · из остатков склада ${stockQty} шт` : ''}${prodNumber ? ` · из остатков в запас ${prodNumber}` : ''}${i.deferred.length ? ` · отложено ${i.deferred.reduce((a, x) => a + x.qty, 0)}` : ''} · лист списан раскроем` })
   if (i.sheets) await mat.logSheetMove(orgId, i.color, -i.sheets, `${who} · раскрой ${number}`)
   return { ok: true as const, id: run.id, number, cardId, prodNumber, sheets: i.sheets }
 }

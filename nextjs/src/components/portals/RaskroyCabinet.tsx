@@ -9,17 +9,19 @@ import ContragentPicker from '@/components/ContragentPicker'
 import { RalDot, ralOfSheetKey } from '@/lib/ral'
 import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred } from '@/lib/api/raskroy'
 import {
-  SEG_COLORS, fmt, cmOf, settingsOf, solveGroup, mixSheets, sheetViews,
+  SEG_COLORS, fmt, cmOf, settingsOf, solveGroup, mixSheets, sheetViews, withoutPieces,
   type CutItem, type CutPattern, type CutSettings,
 } from '@/lib/cutCalc'
 
 type Row = { id: number; cm: string; qty: string; price: string; manual: boolean; name?: string }
-type Plan = { items: CutItem[]; sheets: CutPattern[]; title: string; adjust: boolean; s: CutSettings }
+type Plan = { items: CutItem[]; sheets: CutPattern[]; title: string; adjust: boolean; mix?: boolean; s: CutSettings; stock: number[] }   // stock — штук из остатков склада по каждому размеру
 type Alloc = { name: string; w: number; n: number; custom?: boolean }          // w — мм
 type Rem = { ks: number[]; w: number; cnt: number; alloc: Alloc[]; keep: boolean; keepRest: boolean }
 type Std = { name: string; w: number }                                          // w — мм
 
 const MIN_KEEP = 40                     // мм: остаток от 4 см — в дело, меньше — мусор
+// Ходовые цвета (слово владельца 29.12.2026) — видны всегда, остальные под кнопкой. Ключи — как на складе листов.
+const MAIN_COLORS = ['7024', '7024 матовый', '9003', '8017', '8017 матовый', '1015']
 const PAY: Record<string, string> = { none: 'Не оплачено', kaspi: 'Каспи', cash: 'Наличные' }
 const SZ: Record<string, string> = { '2': '1,25×2 м', '2.5': '1,25×2,5 м' }
 const PT_LABEL: Record<string, string> = { retail: 'Розница', opt: 'Опт', spec: 'Спец' }
@@ -136,6 +138,9 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const [warnMsg, setWarnMsg] = useState('')
   const [toast, setToast] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
+  const [allColors, setAllColors] = useState(false)
+  const [picking, setPicking] = useState(false)                                  // «Остатки склад»: отмечаем детали
+  const [marks, setMarks] = useState<Record<string, boolean>>({})                // лист-размер-штука
   const [stage, setStage] = useState<'cut' | 'rem'>('cut')
   const [rl, setRl] = useState<Rem[]>([])
   const [active, setActive] = useState<{ cardId: string; color: string; from: string } | null>(null)
@@ -158,7 +163,10 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const sheets: { key: string; size: string; qty: number }[] = S?.sheets || []
   const colors = useMemo(() => { const m = new Map<string, number>(); sheets.forEach(s => m.set(s.key, (m.get(s.key) || 0) + s.qty)); return Array.from(m.entries()).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]) }, [sheets])
   const stockOf = (c: string, z: string) => sheets.find(s => s.key === c && s.size === z)?.qty || 0
-  useEffect(() => { if (!color && colors.length) setColor(colors[0][0]) }, [colors, color])
+  const qtyOf = (k: string) => colors.find(c => c[0] === k)?.[1] || 0
+  const otherColors = colors.filter(([k]) => !MAIN_COLORS.includes(k))
+  const shownColors: [string, number][] = [...MAIN_COLORS.map(k => [k, qtyOf(k)] as [string, number]), ...otherColors.filter(([k]) => allColors || k === color)]
+  useEffect(() => { if (!color && colors.length) setColor(MAIN_COLORS.find(k => qtyOf(k) > 0) || colors[0][0]) }, [colors, color])   // eslint-disable-line react-hooks/exhaustive-deps
   const std: Std[] = useMemo(() => (S?.standards || []).map((t: any) => ({ name: t.name, w: Math.round(Number(t.cm) * 10) })), [S])
   const cags: any[] = S?.contragents || []
   const contact = cags.find(c => c.id === contactId)
@@ -176,7 +184,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
   function warn(msg: string) { setWarnMsg(msg); if (msg) setTimeout(() => warnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 30) }
   function flash(m: string) { setToast(m); setTimeout(() => setToast(t => t === m ? '' : t), 5000) }
-  const resetPlan = () => { setPlan(null); setStage('cut'); setRl([]); setAsk(false) }
+  const stopPick = () => { setPicking(false); setMarks({}) }
+  const resetPlan = () => { setPlan(null); setStage('cut'); setRl([]); setAsk(false); stopPick() }
 
   useEffect(() => {
     const sel = focusAfter.current; if (!sel) return; focusAfter.current = null
@@ -210,15 +219,43 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
     const tooLong = items.filter(r => Math.round(r.w * 10) > s.SL)
     if (tooLong.length) { warn(`Не помещается на лист ${cmOf(s.SL)} см: ` + Array.from(new Set(tooLong.map(r => r.w + ' см'))).join(', ')); return }
     items.forEach((it, i) => it.color = SEG_COLORS[i % SEG_COLORS.length])
-    setPlan({ items, sheets: solveGroup(items, s.SL / 10, s.GAP / 10, null), title: '1. РАСКЛАДКА', adjust: false, s }); setStage('cut'); setAsk(false)
+    setPlan({ items, sheets: solveGroup(items, s.SL / 10, s.GAP / 10, null), title: '1. РАСКЛАДКА', adjust: false, s, stock: items.map(() => 0) }); setStage('cut'); setAsk(false); stopPick()
     setTimeout(() => cutRef.current?.scrollIntoView({ behavior: 'smooth' }), 30)
   }
   function workRemnants(mix: boolean) {
     if (!plan) { warn('Сначала нажмите «Рассчитать раскрой».'); return }
     const s = settings(); let sh = plan.sheets
     if (mix) { const m = mixSheets(plan.items, plan.sheets, s); sh = m.sheets; warn(m.warn) }
-    setPlan({ ...plan, sheets: sh, title: mix ? '2.3 С ПЕРЕСТАНОВКОЙ' : '2. РАБОТА ПО ОСТАТКАМ', adjust: true, s }); setStage('cut'); setAsk(false)
+    setPlan({ ...plan, sheets: sh, title: mix ? '2.3 С ПЕРЕСТАНОВКОЙ' : '2. РАБОТА ПО ОСТАТКАМ', adjust: true, mix, s }); setStage('cut'); setAsk(false); stopPick()
     setTimeout(() => cutRef.current?.scrollIntoView({ behavior: 'smooth' }), 30)
+  }
+
+  // ── ОСТАТКИ СКЛАД: отмеченные детали сделают из старых кусков — лист на них не идёт, себестоимость 0 ──
+  const markN = Object.values(marks).filter(Boolean).length
+  const stockList = plan ? plan.items.map((it, i) => ({ w: it.w, n: plan.stock[i], i })).filter(x => x.n > 0) : []
+  const stockTxt = stockList.map(x => `${String(x.w).replace('.', ',')} см × ${x.n}`).join(' · ')
+  function relayout(items: CutItem[], sheets: CutPattern[], stock: number[]) {
+    let sh = sheets
+    if (plan!.mix) { const m = mixSheets(items, sheets, plan!.s); sh = m.sheets; warn(m.warn) } else warn('')
+    setPlan({ ...plan!, items, sheets: sh, stock }); setStage('cut'); setAsk(false); stopPick()
+  }
+  function markSize(ii: number) {           // размер в подписи — отметить или снять все его штуки
+    const keys = (view || []).flatMap((sh, i) => sh.cuts[ii].map((_, k) => `${i}-${ii}-${k}`))
+    const on = !keys.every(k => marks[k])
+    setMarks(m => ({ ...m, ...Object.fromEntries(keys.map(k => [k, on])) }))
+  }
+  function applyPick() {
+    if (!plan || !markN) return
+    const off = plan.sheets.map(() => plan.items.map(() => 0))
+    Object.entries(marks).forEach(([k, on]) => { if (on) { const [i, ii] = k.split('-').map(Number); off[i][ii]++ } })
+    const r = withoutPieces(plan.items, plan.sheets, off, plan.s)
+    relayout(r.items, r.sheets, plan.stock.map((n, ii) => n + off.reduce((a, o) => a + o[ii], 0)))
+    setTimeout(() => cutRef.current?.scrollIntoView({ behavior: 'smooth' }), 30)
+  }
+  function dropPick() {
+    if (!plan) return
+    const items = plan.items.map((it, i) => ({ ...it, q: it.q + plan.stock[i] }))
+    relayout(items, solveGroup(items, plan.s.SL / 10, plan.s.GAP / 10, null), items.map(() => 0))
   }
 
   const view = useMemo(() => plan ? sheetViews(plan.items, plan.sheets, plan.s, plan.adjust) : null, [plan])
@@ -294,13 +331,14 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
       const toStockMap = new Map<string, { name: string; cm: number; qty: number }>()
       ro.made.forEach(m => { const k = m.name + '|' + m.w; const x = toStockMap.get(k); if (x) x.qty += m.n; else toStockMap.set(k, { name: m.name, cm: m.w / 10, qty: m.n }) })
       const defMap = new Map<number, number>(); ro.keptW.forEach(w => defMap.set(w, (defMap.get(w) || 0) + 1))
-      const tkt = { who: who(), cutter: worker?.name || '', date: t.date, time: t.time, color: ralLabel(color), size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW }
+      const tkt = { who: who(), cutter: worker?.name || '', date: t.date, time: t.time, color: ralLabel(color), size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW, stock: stockList.map(x => ({ cm: x.w, q: x.n })) }
       const res = await raskroyLaunch({
         color, size, sheets: view.length, cardId: active?.cardId,
         contactId: !active && !retail ? contactId : undefined,
         clientName: active ? active.from : retail ? comment.trim() : (contact?.name || ''),
         comment: active || retail ? '' : comment.trim(), pricePerCm: perCmN, payment: pay,
         rows: lines.map(l => ({ cm: l.cm, qty: l.q, price: Math.round(l.price / l.cm * 1e6) / 1e6 })),
+        fromStock: stockList.map(x => ({ name: lines[x.i]?.name || '', cm: x.w, qty: x.n })),
         toStock: Array.from(toStockMap.values()), deferred: Array.from(defMap.entries()).map(([w, n]) => ({ cm: w / 10, qty: n })),
         plan: { tkt }, clientKey: keyRef.current, workerId: worker?.id,
       })
@@ -447,7 +485,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         {/* 2. Цвет и 3. Размер листа */}
         <div className="rsk-card">
           <div className="rsk-stitle">2. Цвет листа</div>
-          <div className="rsk-chips">{colors.map(([k, n]) => <button key={k} type="button" className={'rsk-chip' + (k === color ? ' on' : '')} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalTag k={k} name /> <small>{n} л.</small></button>)}
+          <div className="rsk-chips">{shownColors.map(([k, n]) => <button key={k} type="button" className={'rsk-chip' + (k === color ? ' on' : '')} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalTag k={k} name /> <small>{n} л.</small></button>)}
+            {otherColors.length > 0 && <button type="button" className="rsk-chip" style={{ color: '#94a3b8' }} onClick={() => setAllColors(v => !v)}>{allColors ? 'Скрыть ▴' : `Ещё цвета · ${otherColors.length} ▾`}</button>}
             {S && !colors.length && <span className="rsk-note">на складе Нипы листов нет</span>}</div>
           <div className="rsk-stitle" style={{ marginTop: 12 }}>3. Размер листа</div>
           <div className="rsk-half">{(['2', '2.5'] as const).map(z => <button key={z} type="button" className={'rsk-tog' + (z === size ? ' on' : '')} onClick={() => { setSize(z); resetPlan() }}>{SZ[z]}{z === '2' ? ' · стандарт' : ''} <small style={{ color: '#64748b' }}>{stockOf(color, z)} л.</small></button>)}</div>
@@ -510,8 +549,12 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               <button className="rsk-btn" onClick={() => workRemnants(false)} style={{ background: '#059669', color: '#fff', fontSize: 14 }}>♻️ 2. ПО ОСТАТКАМ</button>
               <button className="rsk-btn" onClick={() => workRemnants(true)} style={{ background: '#0284c7', color: '#fff', fontSize: 14 }}>🔀 2.3 С ПЕРЕСТАНОВКОЙ</button>
             </div>
+            {!picking && plan.sheets.length > 0 && <button className="rsk-btn" onClick={() => { setAsk(false); setMarks({}); setPicking(true) }} style={{ background: '#b45309', color: '#fff', fontSize: 14 }}>📦 ОСТАТКИ СКЛАД</button>}
+            {stockList.length > 0 && <div className="rsk-stock"><span>📦 Из остатков склада: <b>{stockTxt}</b><small>лист не тратим, себестоимость 0 ₸</small></span><button type="button" className="rsk-small" onClick={dropPick}>Вернуть</button></div>}
+            {picking && <div className="rsk-note" style={{ color: '#fbbf24' }}>Нажмите детали, которые сделаете из старых остатков. Размер целиком — нажмите на него в списке.</div>}
             <div className="rsk-cutbody">
-              <div className="rsk-legend">{plan.items.map((it, i) => <span key={i} className="rsk-leg"><span className="dot" style={{ background: it.color }} />{it.w} см × {it.q} шт</span>)}</div>
+              <div className="rsk-legend">{plan.items.map((it, i) => it.q > 0 && <span key={i} className={'rsk-leg' + (picking ? ' pick' : '')} onClick={picking ? () => markSize(i) : undefined}><span className="dot" style={{ background: it.color }} />{it.w} см × {it.q} шт</span>)}</div>
+              {!view.length && <div className="rsk-note" style={{ margin: 0 }}>Листы не нужны — весь заказ из остатков склада.</div>}
               <div className="rsk-sheets">
                 {view.map((sh, i) => {
                   const SL = plan.s.SL, s = plan.s; let si = 0
@@ -527,9 +570,9 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
                           : [...sh.pieces, ...(t >= MIN_KEEP ? [t] : [])].length ? <span className="ob zero">{[...sh.pieces, ...(t >= MIN_KEEP ? [t] : [])].map(cmOf).join(' + ')} → остаток{t > 0 && t < MIN_KEEP ? <span style={{ color: '#f87171' }}> · мусор {cmOf(t)}</span> : null}</span>
                           : <span className="ob">мусор {cmOf(t)} см</span>}
                       </div>
-                      <div className="rsk-bar">
-                        {sh.cuts.map((arr, ii) => arr.map((len, k) => { const first = si++ === 0
-                          return <div key={`${ii}-${k}`} className="rsk-seg" title={`режем ${cmOf(len)} см`} style={{ width: `${len / SL * 100}%`, background: plan.items[ii].color, borderLeft: first ? undefined : '1px solid rgba(15,23,42,.35)' }}>{len / SL > 0.06 ? cmOf(len) : ''}</div> }))}
+                      <div className={'rsk-bar' + (picking ? ' pick' : '')}>
+                        {sh.cuts.map((arr, ii) => arr.map((len, k) => { const first = si++ === 0, mk = `${i}-${ii}-${k}`, on = picking && marks[mk]
+                          return <div key={`${ii}-${k}`} className={'rsk-seg' + (on ? ' on' : '')} onClick={picking ? () => setMarks(m => ({ ...m, [mk]: !m[mk] })) : undefined} title={`режем ${cmOf(len)} см`} style={{ width: `${len / SL * 100}%`, background: plan.items[ii].color, borderLeft: first ? undefined : '1px solid rgba(15,23,42,.35)' }}>{on ? '✓' : ''}{len / SL > 0.06 ? cmOf(len) : ''}</div> }))}
                         {sh.pieces.map((u, k) => <div key={'u' + k} className="rsk-seg" style={{ width: `${u / SL * 100}%`, background: '#166534', color: '#bbf7d0', borderLeft: '1px solid #0f172a' }}>{u / SL > 0.05 ? cmOf(u) : ''}</div>)}
                         {t > 0 && <div className={t >= MIN_KEEP ? 'rsk-seg rsk-keep' : 'rsk-waste'} style={{ width: `${t / SL * 100}%` }}>{t / SL > 0.05 ? cmOf(t) : ''}</div>}
                       </div>
@@ -549,6 +592,11 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
                 })}
               </div>
             </div>
+
+            {picking && <div className="rsk-half rsk-pickbar">
+              <button className="rsk-btn rsk-clear" onClick={stopPick}>Отмена</button>
+              <button className="rsk-btn" disabled={!markN} onClick={applyPick} style={{ background: markN ? '#d97706' : '#57534e', color: '#fff' }}>✓ Из остатков · {markN} шт</button>
+            </div>}
 
             {/* 5. Остатки листа — сделать изделие или отложить */}
             {stage === 'rem' && rl.length > 0 && <div ref={remRef} className="rsk-card" style={{ marginTop: 12 }}>
@@ -571,9 +619,10 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               <div className="rsk-three">{Object.entries(PAY).map(([k, l]) => <button key={k} type="button" className={'rsk-tog' + (pay === k ? ' on' : '')} onClick={() => setPay(k)}>{l}</button>)}</div>
             </div>
 
-            {!ask && <button className="rsk-btn rsk-order" onClick={onAccept}>{stage === 'cut' && rl.length ? 'Далее — обработать остатки' : '🚀 Запустить'}</button>}
+            {!ask && !picking && <button className="rsk-btn rsk-order" onClick={onAccept}>{stage === 'cut' && rl.length ? 'Далее — обработать остатки' : '🚀 Запустить'}</button>}
             {ask && <div className="rsk-confirm">
               <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 8 }}>Запустить раскрой?</div>
+              {stockList.length > 0 && <div className="rsk-ln"><span>Из остатков склада · себестоимость 0 ₸</span><b>{stockTxt}</b></div>}
               <div className="rsk-ln"><span>Листы {ralLabel(color)} · {SZ[size]}</span><b className="neg">−{view.length} (останется {stockOf(color, size) - view.length})</b></div>
               {ro?.made.map((m, i) => <div key={i} className="rsk-ln"><span>В запас: {m.name} {ralLabel(color)}{m.custom || /^изделие/i.test(m.name) ? ' ' + cmOf(m.w) + ' см' : ''}</span><b className="pos">+{m.n} шт</b></div>)}
               {ro && ro.keptW.length > 0 && <div className="rsk-ln"><span>В отложенные — обработать сегодня</span><b className="pos">{grp(ro.keptW)} см</b></div>}
@@ -628,6 +677,7 @@ function ProdTicket({ t, no }: { t: any; no: string }) {
     <div className="c big">ПРОИЗВОДСТВО</div><div className="c">№ {no} · {t.date} {t.time}</div>{t.src && <div className="c">по заказу {t.src}</div>}<hr />
     <div>Клиент: <b>{t.who}</b></div>{t.cutter && <div>Раскройщик: <b>{t.cutter}</b></div>}<div>Цвет <b>{t.color}</b> · лист {SZ[t.size]}</div><hr />
     <div className="sec">РАСКРОЙ · листов {f.sheets}</div>{t.cut.map((c: string, i: number) => <div key={i} className="cut">{c}</div>)}
+    {t.stock?.length > 0 && <div className="cut">Из остатков склада: {t.stock.map((x: any) => `${String(x.cm).replace('.', ',')}×${x.q}`).join(' + ')} · себестоимость 0</div>}
     <hr /><div className="sec">СЕБЕСТОИМОСТЬ · {fmt(f.cc)} ₸/см</div>
     <L a={`Листы ${t.color} ${f.sheets} шт × ${fmt(f.sheetOne)}`} b={fmt(f.sheetCost)} />
     {f.stock > 0 && <L a={`В запас ${cmOf(f.stockMm)} см`} b={'−' + fmt(f.stock)} />}
@@ -688,6 +738,13 @@ const CSS = `
 .rsk-legend{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .rsk-leg{display:flex;align-items:center;gap:5px;font-size:12px;color:#94a3b8}
 .rsk-leg .dot{width:11px;height:11px;border-radius:2px;flex-shrink:0}
+.rsk-leg.pick{cursor:pointer;border:1px solid #475569;border-radius:8px;padding:8px 10px;color:#f8fafc}
+.rsk-bar.pick{height:46px}
+.rsk-bar.pick .rsk-seg{cursor:pointer}
+.rsk-seg.on{background:#f8fafc!important;box-shadow:inset 0 0 0 3px #d97706;color:#b45309}
+.rsk-pickbar{position:sticky;bottom:0;padding:10px 0 4px;background:#0f172a;z-index:5}
+.rsk-stock{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#1e293b;border:1px solid #b45309;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+.rsk-stock small{display:block;color:#94a3b8;font-size:11.5px}
 .rsk-sheets{display:grid;gap:9px}
 .rsk-sheet{display:flex;flex-direction:column;gap:4px}
 .rsk-shlbl{display:flex;justify-content:space-between}

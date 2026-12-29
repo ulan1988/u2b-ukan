@@ -137,6 +137,9 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
   const made: any[] = []          // позиции, реально выпущенные (для раскроя)
   const perCm = await getCostPerCm(prodOrgId)   // ₸ за 1 см листа — одно число на орг
   const types = await specWidths()              // стандартная ширина комплектующих по типу изделия
+  // «Остатки склад» в кабинете раскроя: эти штуки сделаны из старых кусков — их себестоимость 0.
+  const { stockPartsOfCard, stockPartKey } = await import('./raskroy.service')
+  const fromStock = await stockPartsOfCard(cardId)
   let created = 0, skipped = 0
   for (const p of targets) {
     const raw = (p.name1c || p.oral || '').trim()
@@ -151,6 +154,13 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
     // Себестоимость = ширина изделия в см × цена 1 см (лист 125 см уже учтён в ставке).
     const cost = width > 0 ? Math.round(perCm * width * 100) / 100 : 0
 
+    // Себестоимость ЭТОЙ строки: штуки из старых остатков бесплатные, остальные — по полной. Вся строка из остатков —
+    // 0,000001, а не 0: ноль отчёты читают как «цены нет» и подставляют закуп товара. Закуп товара (cost) не меняем.
+    const stockKey = stockPartKey(raw, width), qtyAll = Number(p.qty)
+    const free = Math.min(qtyAll, fromStock.get(stockKey) || 0)
+    if (free > 0) fromStock.set(stockKey, (fromStock.get(stockKey) || 0) - free)
+    const lineCost = free > 0 && cost > 0 ? Math.max(0.000001, Math.round(cost * (qtyAll - free) / qtyAll * 100) / 100) : cost
+
     // ИЗДЕЛИЕ — СВОЙ товар по цвету и см («Изделие {РАЛ} {см} см»): изделие без цвета на складе
     // запрещено, остаток обязан считаться по цветам. Голые (без РАЛ/см) отсеяны выше.
     let productId = p.productId as string | null
@@ -162,13 +172,13 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
     }
     const patch: any = {}
     if (productId !== p.productId) patch.productId = productId
-    if (cost > 0) patch.costPrice = String(Math.round(cost))   // себестоимость строки (доля листа)
+    if (cost > 0) patch.costPrice = free > 0 ? lineCost.toFixed(6) : String(Math.round(cost))   // себестоимость строки (доля листа)
     if (Object.keys(patch).length) await repo.updatePosition(p.id, patch)
     // price_in пишем только изделию (товар свой, по цвету и см). У комплектующих закуп общий на все орг — не трогаем,
     // их себестоимость живёт в строке заказа (cost_price) и в документе производства.
     if (izd || own > 0) await setProductCost(productId as string, cost)
 
-    outputs.push({ productId, qty: Number(p.qty), price: cost || (Number(p.price) || 0), widthCm: own || undefined })
+    outputs.push({ productId, qty: Number(p.qty), price: lineCost || (Number(p.price) || 0), widthCm: own || undefined })
     // Раскрой (списание листа из «Материалов»): у изделия — свои см, у комплектующего — ширина его типа.
     // Какой лист — по цвету в имени товара (правило владельца 22.11.2026).
     if (width > 0) made.push({ leg: 1, name1c: nm, oral: nm, widthCm: width, qty: Number(p.qty) })

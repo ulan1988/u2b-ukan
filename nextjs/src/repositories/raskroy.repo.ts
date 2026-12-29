@@ -7,6 +7,9 @@ export const insertRun = (v: typeof raskroyRuns.$inferInsert) => db.insert(raskr
 export const getRun = (id: string) => db.select().from(raskroyRuns).where(eq(raskroyRuns.id, id)).limit(1)
 export const updateRun = (id: string, patch: Partial<typeof raskroyRuns.$inferInsert>) =>
   db.update(raskroyRuns).set(patch).where(eq(raskroyRuns.id, id)).returning()
+// Действующие (не отменённые) раскрои карточки мастера.
+export const runsOfCard = (cardId: string) =>
+  db.select().from(raskroyRuns).where(and(eq(raskroyRuns.cardId, cardId), isNull(raskroyRuns.undoneAt)))
 // Раскрои с начала дня (журнал «Принято сегодня»); since — начало дня по Астане в UTC.
 export const runsSince = (orgId: string, since: Date) =>
   db.select().from(raskroyRuns).where(and(eq(raskroyRuns.orgId, orgId), gte(raskroyRuns.createdAt, since))).orderBy(desc(raskroyRuns.createdAt))

@@ -151,6 +151,27 @@ export function mixSheets(items: CutItem[], sheets: CutPattern[], s: CutSettings
   return { sheets: [...zero, ...back], warn: '' }
 }
 
+/** ОСТАТКИ СКЛАД: детали, которые сделают из старых кусков, убираем из раскладки (off[лист][размер] — сколько штук).
+ *  Остальное раскладываем заново; если новая раскладка просит больше листов — оставляем прежнюю без этих деталей. */
+export function withoutPieces(items: CutItem[], sheets: CutPattern[], off: number[][], s: CutSettings): { items: CutItem[]; sheets: CutPattern[] } {
+  const left = items.map((it, i) => ({ ...it, q: Math.max(0, it.q - off.reduce((a, o) => a + (o?.[i] || 0), 0)) }))
+  const same: CutPattern[] = []
+  sheets.forEach((sh, k) => {
+    const counts = sh.counts.map((c, i) => Math.max(0, c - (off[k]?.[i] || 0)))
+    const pcs = counts.reduce((a, b) => a + b, 0)
+    if (!pcs) return
+    const used = counts.reduce((a, c, i) => a + c * items[i].w, 0) + s.GAP / 10 * (pcs - 1)
+    same.push({ counts, waste: r2(s.SL / 10 - used) })
+  })
+  const idx: number[] = [], sub: CutItem[] = []
+  left.forEach((it, i) => { if (it.q > 0) { idx.push(i); sub.push(it) } })
+  const fresh = solveGroup(sub, s.SL / 10, s.GAP / 10, null).map(sh => {
+    const counts = items.map(() => 0); sh.counts.forEach((c, k) => counts[idx[k]] = c)
+    return { counts, waste: sh.waste }
+  })
+  return { items: left, sheets: fresh.length <= same.length ? fresh : same }
+}
+
 export type SheetView = RemPlan & { counts: number[]; pcs: number; cuts: number[][] }
 
 /** Листы для показа: для режима 2/2.3 (adjust) — с планом остатка и правкой деталей. */
