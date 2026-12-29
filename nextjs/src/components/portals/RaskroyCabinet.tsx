@@ -348,7 +348,10 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
       ro.made.forEach(m => { const k = m.name + '|' + m.w; const x = toStockMap.get(k); if (x) x.qty += m.n; else toStockMap.set(k, { name: m.name, cm: m.w / 10, qty: m.n }) })
       const defMap = new Map<number, number>(); ro.keptW.forEach(w => defMap.set(w, (defMap.get(w) || 0) + 1))
       const tkt = { who: who(), cutter: worker?.name || '', date: t.date, time: t.time, color: ralLabel(color), size, perCm: perCmN, pay, src: active?.cardId || '', lines, fin, cut: cutLabels(), made: ro.made, keptW: ro.keptW, stock: stockList.map(x => ({ cm: x.w, q: x.n })) }
-      const res = await raskroyLaunch({
+      // ОТВЕТ НЕ ДОШЁЛ — ЭКРАН НЕ ВИСИТ (30.12.2026: раскрой РС-0002-301226 записался за секунду, а телефон минуту
+      // показывал «Запускаю…» — ответ потерялся в мобильной сети). Ждём не дольше 25 с, потом сами спрашиваем сервер,
+      // есть ли раскрой с нашим ключом операции; есть — это успех, нет — можно нажать ещё раз (тот же ключ, дубля не будет).
+      const req = raskroyLaunch({
         color, size, sheets: view.length, cardId: active?.cardId,
         contactId: !active && !retail ? contactId : undefined,
         clientName: active ? active.from : retail ? comment.trim() : (contact?.name || ''),
@@ -358,6 +361,16 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         toStock: Array.from(toStockMap.values()), deferred: Array.from(defMap.entries()).map(([w, n]) => ({ cm: w / 10, qty: n })),
         plan: { tkt }, clientKey: keyRef.current, workerId: worker?.id,
       })
+      const LOST = { ok: false, data: {}, error: '', status: -1 } as Awaited<typeof req>
+      let res = await Promise.race([req, new Promise<Awaited<typeof req>>(r => setTimeout(() => r(LOST), 25000))])
+      if (!res.ok && (res.status === 0 || res.status === -1)) {
+        // сеть оборвалась или ответ не пришёл: смотрим, записался ли раскрой с нашим ключом
+        const d = await raskroyState()
+        const got: any = (d?.runs || []).find((r: any) => r.plan?.clientKey === keyRef.current && !r.undone)
+        if (d && !d.error) setS(d)
+        if (got) res = { ok: true, data: { id: got.id, number: got.number, cardId: got.cardId, prodNumber: got.plan?.prodNumber || '' }, status: 200 }
+        else { warn('Связь прервалась, раскрой НЕ записан. Нажмите «✓ Да, запустить» ещё раз — второй раз он не запишется.'); return }
+      }
       if (!res.ok) { warn(res.error || 'Не удалось запустить'); setAsk(false); return }
       keyRef.current = ''
       flash(`✓ ${res.data.number} запущен${res.data.cardId ? ' · заказ мастеру ' + res.data.cardId : ''}${res.data.prodNumber ? ' · в запас ' + res.data.prodNumber : ''}`)
