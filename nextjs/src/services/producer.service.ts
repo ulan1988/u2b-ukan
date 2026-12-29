@@ -225,12 +225,12 @@ export async function produceToBase(cardId: string, actor?: Session | null, date
 // сколько сделано → выпуск прямо на склад Нипы. Материал списывается раскроем. В Кассе дня
 // попадает в «производство в запас» (docs type='production' output). Себестоимость — доля листа.
 // opts.noCut — лист уже списан (изделия из остатка раскроя), opts.comment — подпись документа.
-export async function produceToStock(orgId: string, items: { name?: string; color?: string; cm?: number | string; qty: number | string; productId?: string | null }[], actor?: Session | null, date?: string, opts?: { noCut?: boolean; comment?: string }) {
+export async function produceToStock(orgId: string, items: { name?: string; color?: string; cm?: number | string; qty: number | string; productId?: string | null }[], actor?: Session | null, date?: string, opts?: { noCut?: boolean; comment?: string; perCm?: number }) {
   const wh = await refsRepo.centralWarehouse(orgId)
   if (!wh) return { ok: false as const, error: 'Не найден склад производителя' }
   const outputs: any[] = []
   const made: any[] = []
-  const perCm = await getCostPerCm(orgId)       // ₸ за 1 см листа — одно число на орг
+  const perCm = opts?.perCm || await getCostPerCm(orgId)   // ₸ за 1 см листа (раскрой листа 2,5 м даёт свою ставку)
   const types = await specWidths()              // стандартная ширина комплектующих по типу изделия
   const ours = await madeHere()
   let created = 0, skipped = 0, foreign = 0

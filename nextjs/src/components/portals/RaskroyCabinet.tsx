@@ -120,6 +120,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
   // ── 1. клиент ──
   const [retail, setRetail] = useState(true)
+  // «В склад» (слово владельца 30.12.2026): раскрой без клиента — нарезанное уходит производством на запас Нипы.
+  const [whSel, setWh] = useState(false)
   const [contactId, setContactId] = useState('')
   const [comment, setComment] = useState('')
   const [perCm, setPerCm] = useState('70')
@@ -191,7 +193,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const curPT = retail ? 'retail' : (contact?.priceType || 'retail')
   useEffect(() => { if (!active) setPerCm(String((prices as any)[curPT] || prices.retail)) }, [curPT, S])   // eslint-disable-line react-hooks/exhaustive-deps
   const costCm = (z: string) => z === '2.5' ? Number(S?.costs?.per25) || 0 : Number(S?.costs?.per2) || 0
-  const who = () => active ? active.from + (comment ? ' · ' + comment : '') : retail ? 'Розничный' + (comment ? ' · ' + comment : '') : (contact?.name || '—') + (comment ? ' · ' + comment : '')
+  const wh = whSel && !active
+  const who = () => wh ? 'На склад' + (comment ? ' · ' + comment : '') : active ? active.from + (comment ? ' · ' + comment : '') : retail ? 'Розничный' + (comment ? ' · ' + comment : '') : (contact?.name || '—') + (comment ? ' · ' + comment : '')
 
   const perCmN = Number(perCm) || 0
   const priceOf = (r: Row) => r.manual ? Math.max(0, Number(r.price) || 0) : (Number(r.cm) > 0 ? Math.round(Math.max(0, Number(r.cm)) * perCmN) : 0)
@@ -327,8 +330,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   function onAccept() {
     if (!plan || !view) return
     if (!color) { warn('Выберите цвет листа.'); return }
-    if (!active && retail && !comment.trim()) { warn('Розничный клиент: впишите имя в комментарий.'); return }
-    if (!active && !retail && !contactId) { warn('Выберите клиента или нажмите «Розничный».'); return }
+    if (!wh && !active && retail && !comment.trim()) { warn('Розничный клиент: впишите имя в комментарий.'); return }
+    if (!wh && !active && !retail && !contactId) { warn('Выберите клиента или нажмите «Розничный».'); return }
     const have = stockOf(color, size)
     if (have < view.length) { warn(`Листов ${ralLabel(color)} ${SZ[size]} не хватает: на складе ${have}, нужно ${view.length}.`); return }
     if (stage === 'cut' && rl.length) { warn(''); setStage('rem'); setTimeout(() => remRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); return }
@@ -353,9 +356,9 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
       // есть ли раскрой с нашим ключом операции; есть — это успех, нет — можно нажать ещё раз (тот же ключ, дубля не будет).
       const req = raskroyLaunch({
         color, size, sheets: view.length, cardId: active?.cardId,
-        contactId: !active && !retail ? contactId : undefined,
-        clientName: active ? active.from : retail ? comment.trim() : (contact?.name || ''),
-        comment: active || retail ? '' : comment.trim(), pricePerCm: perCmN, payment: pay,
+        contactId: !wh && !active && !retail ? contactId : undefined, toWarehouse: wh,
+        clientName: wh ? '' : active ? active.from : retail ? comment.trim() : (contact?.name || ''),
+        comment: wh ? comment.trim() : active || retail ? '' : comment.trim(), pricePerCm: perCmN, payment: wh ? 'none' : pay,
         rows: lines.map(l => ({ cm: l.cm, qty: l.q, price: Math.round(l.price / l.cm * 1e6) / 1e6 })),
         fromStock: stockList.map(x => ({ name: lines[x.i]?.name || '', cm: x.w, qty: x.n })),
         toStock: Array.from(toStockMap.values()), deferred: Array.from(defMap.entries()).map(([w, n]) => ({ cm: w / 10, qty: n })),
@@ -671,16 +674,18 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         <div className="rsk-card">
           <div className="rsk-shd"><span className="rsk-stitle" style={{ margin: 0 }}>1. Клиент</span>
             {!active && <span className="rsk-seg2">
-              <button type="button" className={retail ? 'on' : ''} onClick={() => { setRetail(true); setContactId('') }}>Розничный</button>
-              <button type="button" className={!retail ? 'on' : ''} onClick={() => setRetail(false)}>Клиент</button>
+              <button type="button" className={retail && !wh ? 'on' : ''} onClick={() => { setWh(false); setRetail(true); setContactId('') }}>Розничный</button>
+              <button type="button" className={!retail && !wh ? 'on' : ''} onClick={() => { setWh(false); setRetail(false) }}>Клиент</button>
+              <button type="button" className={wh ? 'on' : ''} onClick={() => { setWh(true); setContactId(''); stopPick() }}>В склад</button>
             </span>}</div>
-          {!active && !retail && <div style={{ marginBottom: 8 }}><ContragentPicker contragents={cags} value={contactId} onPick={c => setContactId(c.id)} placeholder="— клиент Нипы —" /></div>}
-          <input className="rsk-left" value={comment} onChange={e => setComment(e.target.value)} placeholder={retail && !active ? 'Имя розничного клиента, телефон (обязательно)' : 'Комментарий'} aria-label="Комментарий" />
-          <div className="rsk-ptrow" style={{ marginTop: 8 }}>
+          {wh && <div className="rsk-note" style={{ marginTop: 0 }}>📦 Без клиента: всё нарезанное уйдёт производством на запас Нипы, карточка мастеру не заводится.</div>}
+          {!wh && !active && !retail && <div style={{ marginBottom: 8 }}><ContragentPicker contragents={cags} value={contactId} onPick={c => setContactId(c.id)} placeholder="— клиент Нипы —" /></div>}
+          <input className="rsk-left" value={comment} onChange={e => setComment(e.target.value)} placeholder={wh ? 'Комментарий (необязательно)' : retail && !active ? 'Имя розничного клиента, телефон (обязательно)' : 'Комментарий'} aria-label="Комментарий" />
+          {!wh && <div className="rsk-ptrow" style={{ marginTop: 8 }}>
             <span className="rsk-plbl">₸/см</span>
             <input type="number" value={perCm} min={0} onChange={e => setPerCm(e.target.value)} inputMode="numeric" style={{ maxWidth: 64, height: 40, flex: '0 0 64px' }} aria-label="Цена за см" />
             {ptypes.map(k => <button key={k} type="button" className={'rsk-chip rsk-pchip' + (perCmN === (prices as any)[k] ? ' on' : '')} title={k === curPT && !active ? 'тип цены клиента' : undefined} onClick={() => setPerCm(String((prices as any)[k]))}>{PT_LABEL[k].slice(0, 4)} {(prices as any)[k]}{k === curPT && !active ? <small style={{ color: '#38bdf8' }}>●</small> : null}</button>)}
-          </div>
+          </div>}
         </div>
 
         {/* 2. Цвет и 3. Размер листа */}
@@ -740,7 +745,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               <button className="rsk-btn" onClick={() => workRemnants(false)} style={{ background: '#059669', color: '#fff', fontSize: 14 }}>♻️ 2. ПО ОСТАТКАМ</button>
               <button className="rsk-btn" onClick={() => workRemnants(true)} style={{ background: '#0284c7', color: '#fff', fontSize: 14 }}>🔀 2.3 С ПЕРЕСТАНОВКОЙ</button>
             </div>
-            {!picking && plan.sheets.length > 0 && <button className="rsk-btn" onClick={() => { setAsk(false); setMarks({}); setPicking(true) }} style={{ background: '#b45309', color: '#fff', fontSize: 14 }}>📦 ОСТАТКИ СКЛАД (ОБРЕЗКИ)</button>}
+            {!picking && !wh && plan.sheets.length > 0 && <button className="rsk-btn" onClick={() => { setAsk(false); setMarks({}); setPicking(true) }} style={{ background: '#b45309', color: '#fff', fontSize: 14 }}>📦 ОСТАТКИ СКЛАД (ОБРЕЗКИ)</button>}
             {stockList.length > 0 && <div className="rsk-stock"><span>📦 Из остатков склада: <b>{stockTxt}</b><small>лист не тратим, себестоимость 0 ₸</small></span><button type="button" className="rsk-small" onClick={dropPick}>Вернуть</button></div>}
             {picking && <div className="rsk-note" style={{ color: 'var(--warn)' }}>Нажмите детали, которые сделаете из старых остатков. Размер целиком — нажмите на него в списке.</div>}
             <div className="rsk-cutbody">
@@ -805,10 +810,10 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
                 </div> })}
             </div>}
 
-            <div className="rsk-card" style={{ marginTop: 12 }}>
+            {!wh && <div className="rsk-card" style={{ marginTop: 12 }}>
               <div className="rsk-stitle">Оплата (в чек мастеру)</div>
               <div className="rsk-three">{Object.entries(PAY).map(([k, l]) => <button key={k} type="button" className={'rsk-tog' + (pay === k ? ' on' : '')} onClick={() => setPay(k)}>{l}</button>)}</div>
-            </div>
+            </div>}
 
             {!ask && !picking && <button className="rsk-btn rsk-order" onClick={onAccept}>{stage === 'cut' && rl.length ? 'Далее — обработать остатки' : '🚀 Запустить'}</button>}
             {ask && <div className="rsk-confirm">
@@ -819,9 +824,14 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               {ro && ro.keptW.length > 0 && <div className="rsk-ln"><span>В отложенные — обработать сегодня</span><b className="pos">{grp(ro.keptW)} см</b></div>}
               {ro && ro.scrapRem > 0 && <div className="rsk-ln"><span>Списание из остатков</span><b>{cmOf(ro.scrapRem)} см</b></div>}
               {trash.length > 0 && <div className="rsk-ln"><span>В мусор (меньше 4 см)</span><b>{grp(trash)} см</b></div>}
-              <div className="rsk-ln"><span>Клиент</span><b>{who()}</b></div>
-              <div className="rsk-ln"><span>Сумма · оплата</span><b>{fmt(grand)} ₸ · {PAY[pay]}</b></div>
-              <div className="rsk-ln"><span>Мастеру</span><b>{active ? `в карточку ${active.cardId}` : grand > 0 ? 'новая карточка ЗК' : '—'}</b></div>
+              {wh ? <>
+                {rows.filter(r => Number(r.cm) > 0 && parseInt(r.qty) > 0).map(r => <div key={r.id} className="rsk-ln"><span>На склад: Изделие {ralLabel(color)} {r.cm} см</span><b className="pos">+{parseInt(r.qty)} шт</b></div>)}
+                <div className="rsk-ln"><span>Клиент · мастеру</span><b>нет — производство на запас</b></div>
+              </> : <>
+                <div className="rsk-ln"><span>Клиент</span><b>{who()}</b></div>
+                <div className="rsk-ln"><span>Сумма · оплата</span><b>{fmt(grand)} ₸ · {PAY[pay]}</b></div>
+                <div className="rsk-ln"><span>Мастеру</span><b>{active ? `в карточку ${active.cardId}` : grand > 0 ? 'новая карточка ЗК' : '—'}</b></div>
+              </>}
               <div className="rsk-half" style={{ marginTop: 10 }}>
                 <button className="rsk-btn rsk-clear" onClick={() => setAsk(false)}>✕ Нет</button>
                 <button className="rsk-btn rsk-order" disabled={sending} onClick={doLaunch}>{sending ? '⏳ Запускаю…' : '✓ Да, запустить'}</button>
@@ -836,9 +846,9 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           {!runs.length && <div className="rsk-note">Пока ничего — нажмите «Запустить» выше</div>}
           {runs.map(r => <div key={r.id} style={{ marginTop: 8, opacity: r.undone ? 0.5 : 1 }}>
             <div className="rsk-ditem"><div><b>{r.number}</b> · {new Date(r.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} · {ralLabel(r.color)} · {SZ[r.size]} · листов {r.sheets}
-              <small>{r.cardId ? 'заказ ' + r.cardId : 'без заказа'}{r.plan?.prodNumber ? ' · в запас ' + r.plan.prodNumber : ''} · {r.by}{r.undone ? ' · ОТМЕНЁН' : ''}</small></div>
+              <small>{r.cardId ? 'заказ ' + r.cardId : r.plan?.toWarehouse ? 'в склад' : 'без заказа'}{r.plan?.prodNumber ? ' · в запас ' + r.plan.prodNumber : ''} · {r.by}{r.undone ? ' · ОТМЕНЁН' : ''}</small></div>
               {r.plan?.tkt && <button type="button" className="rsk-small" onClick={() => setTktOpen(tktOpen === r.id ? null : r.id)}>{tktOpen === r.id ? 'Скрыть' : 'Чеки'}</button>}</div>
-            {tktOpen === r.id && r.plan?.tkt && <div className="rsk-tkts" data-id={r.id}><SaleTicket t={r.plan.tkt} no={r.number} /><ProdTicket t={r.plan.tkt} no={r.number} /></div>}
+            {tktOpen === r.id && r.plan?.tkt && <div className="rsk-tkts" data-id={r.id}>{!r.plan?.toWarehouse && <SaleTicket t={r.plan.tkt} no={r.number} />}<ProdTicket t={r.plan.tkt} no={r.number} /></div>}
             {tktOpen === r.id && <button className="rsk-btn rsk-print" onClick={() => printTicket(r.id)}>🖨️ Распечатать чеки</button>}
             {!r.undone && (undoAsk === r.id
               ? <div className="rsk-half" style={{ marginTop: 6 }}><button className="rsk-btn rsk-clear" onClick={() => setUndoAsk(null)}>✕ Нет</button><button className="rsk-btn rsk-del2" disabled={sending} onClick={() => doUndo(r.id)}>✓ Да, отменить {r.number}</button></div>

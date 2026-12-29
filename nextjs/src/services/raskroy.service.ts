@@ -195,6 +195,9 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
     if (same) return { ok: true as const, repeated: true, id: same.id, number: same.number, cardId: same.cardId }
   }
   if (!i.cardId && !i.rows.length && !i.toStock.length) return { ok: false as const, error: 'Нечего запускать: нет ни заказа, ни изделий из остатков' }
+  // «В склад»: заказа нет, карточка мастеру не заводится — нарезанное и изделия из остатков выпускаются на запас.
+  const toWh = !!i.toWarehouse && !i.cardId
+  if (toWh && i.fromStock.length) return { ok: false as const, error: '«В склад» из старых обрезков не делаем — снимите отметки «Остатки склад»' }
   if (i.cardId) {
     const [o] = await orderRepo.getOrder(i.cardId)
     if (!o || o.orgId !== orgId) return { ok: false as const, error: 'Карточка не найдена в книге производителя' }
@@ -217,7 +220,7 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
   let cardId = i.cardId || null
   let createdCard = false
   try {
-    if (!cardId && i.rows.length) {
+    if (!cardId && i.rows.length && !toWh) {
       cardId = await newMasterCard(orgId, { ...i, positions: izdPositions(i.color, i.rows, i.pricePerCm) }, actor, `раскрой ${number}`)
       if (!cardId) throw new Error('Карточка мастеру не создалась')
       createdCard = true
@@ -225,10 +228,16 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
   } catch (e: any) { await back(); return { ok: false as const, error: e?.message || 'Карточка мастеру не создалась' } }
 
   let prodDocId: string | null = null, prodNumber = ''
-  if (i.toStock.length) {
+  const stockItems = [
+    ...(toWh ? i.rows.map(r => ({ name: 'Изделие', color: nameColor(i.color), cm: r.cm, qty: r.qty })) : []),
+    ...i.toStock.map(t => ({ name: t.name, color: nameColor(i.color), cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })),
+  ]
+  if (stockItems.length) {
     const { produceToStock } = await import('./producer.service')
-    const res: any = await produceToStock(orgId, i.toStock.map(t => ({ name: t.name, color: nameColor(i.color), cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })), actor, d,
-      { noCut: true, comment: `Производство на запас · из остатков раскроя ${number}` })
+    const rate = await repo.costs(orgId)
+    const perCm = i.size === '2.5' && rate.per25 > 0 ? rate.per25 : rate.per2 || undefined
+    const res: any = await produceToStock(orgId, stockItems, actor, d,
+      { noCut: true, perCm, comment: toWh ? `Производство на запас · раскрой ${number} (в склад)` : `Производство на запас · из остатков раскроя ${number}` })
     if (res?.ok === false) {
       if (createdCard && cardId) { const { deleteOrder } = await import('./order.service'); await deleteOrder(cardId, actor) }
       await back()
@@ -237,7 +246,7 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
     prodDocId = res.docId || null; prodNumber = res.number || ''
   }
   const [run] = await repo.insertRun({ orgId, number, cardId, color: i.color, size: i.size, sheets: i.sheets, taken: take.taken, prodDocId,
-    createdBy: who, plan: { ...i.plan, clientKey: i.clientKey || '', createdCard, prodNumber, payment: i.payment, pricePerCm: i.pricePerCm, rows: i.rows, fromStock, toStock: i.toStock, deferred: i.deferred, clientName: i.clientName, comment: i.comment } })
+    createdBy: who, plan: { ...i.plan, clientKey: i.clientKey || '', createdCard, toWarehouse: toWh, prodNumber, payment: i.payment, pricePerCm: i.pricePerCm, rows: i.rows, fromStock, toStock: i.toStock, deferred: i.deferred, clientName: i.clientName, comment: i.comment } })
   await repo.insertDeferred(i.deferred.map(x => ({ orgId, runId: run.id, color: i.color, size: i.size, widthCm: String(x.cm), qty: x.qty })))
   if (cardId) await orderRepo.insertHistory({ cardId, action: 'raskroy', userName: who,
     detail: `✂ Раскрой ${number}: ${i.color}, ${sizeLabel(i.size)} — листов ${i.sheets}${stockQty ? ` · из остатков склада ${stockQty} шт` : ''}${prodNumber ? ` · из остатков в запас ${prodNumber}` : ''}${i.deferred.length ? ` · отложено ${i.deferred.reduce((a, x) => a + x.qty, 0)}` : ''} · лист списан раскроем` })
