@@ -139,6 +139,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const [toast, setToast] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
   const [allColors, setAllColors] = useState(false)
+  const [setOpen, setSetOpen] = useState(false)                                // ⚙ настройки калькулятора — по кнопке в углу
   const [picking, setPicking] = useState(false)                                  // «Остатки склад»: отмечаем детали
   const [marks, setMarks] = useState<Record<string, boolean>>({})                // лист-размер-штука
   const [stage, setStage] = useState<'cut' | 'rem'>('cut')
@@ -486,10 +487,24 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
     <div className="rsk-body">
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
       <div className="rsk-app">
-        <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
+        <div style={{ position: 'relative' }}>
+          <button type="button" className={'rsk-gear' + (setOpen ? ' on' : '')} onClick={() => setSetOpen(v => !v)} aria-label="Настройки раскроя" title="Настройки раскроя">⚙</button>
+          <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
+        </div>
         <div className="rsk-subtitle">склад листов Нипы · {worker
           ? <button onClick={() => setPickWorker(true)} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12 }}><b style={{ color: '#e2e8f0' }}>👤 {worker.name}</b> <span style={{ textDecoration: 'underline' }}>сменить</span></button>
-          : userName}<br /><span style={{ fontSize: 11, color: '#475569' }}>Enter или пробел — переход к следующему полю</span></div>
+          : userName}</div>
+        {setOpen && <div className="rsk-card">
+          <div className="rsk-dhd" style={{ marginBottom: 8 }}><b>⚙ Настройки</b><button type="button" className="rsk-small" onClick={() => setSetOpen(false)}>Закрыть</button></div>
+          <div className="rsk-settings5">
+            <div className="rsk-field"><label>Лист, см</label><input type="number" value={sheetLen} min={1} onChange={e => setSheetLen(e.target.value)} inputMode="decimal" /></div>
+            <div className="rsk-field"><label>Зазор, см</label><input type="number" value={gap} min={0} step={0.1} onChange={e => setGap(e.target.value)} inputMode="decimal" /></div>
+            <div className="rsk-field"><label>Допуск, мм</label><input type="number" value={tol} min={0} max={20} step={1} onChange={e => setTol(e.target.value)} inputMode="numeric" title="на столько можно изменить размер детали. Больше калькулятор не режет" /></div>
+            <div className="rsk-field"><label>Расширять, мм</label><input type="number" value={grow} min={0} max={50} step={1} onChange={e => setGrow(e.target.value)} inputMode="numeric" title="остаток меньше этого не режем, а раскидываем по деталям — лист уходит в ноль" /></div>
+            <div className="rsk-field"><label>Полезный, см</label><input type="text" value={useful} onChange={e => setUseful(e.target.value)} title="какие остатки нужны в дело. Несколько — через запятую: 8, 9, 11. Дробные — через точку: 8.5" /></div>
+          </div>
+          <div className="rsk-note" style={{ marginTop: 6 }}>Enter или пробел — переход к следующему полю.</div>
+        </div>}
         {loadErr && <div className="rsk-warn">{loadErr} <button className="rsk-small" onClick={load}>↻ Повторить</button></div>}
         {!S && !loadErr && <div className="rsk-note" style={{ textAlign: 'center', marginBottom: 12 }}>⏳ Загружаю склад листов…</div>}
         {S && <button type="button" className={'rsk-btn rsk-ordbtn' + (ordOpen ? ' on' : '')} onClick={() => setOrdOpen(v => !v)}>📋 Заказы{orders.length ? <span className="rsk-dcnt">{orders.length}</span> : null}<span className="rsk-foldlbl">{ordOpen ? 'закрыть ▴' : 'открыть ▾'}</span></button>}
@@ -599,7 +614,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           <button type="button" className="rsk-dhd rsk-fold" onClick={() => toggleInbox()} disabled={!inbox.length}>
             <b>Заказы на раскрой</b>
             {inbox.length ? <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span className="rsk-dcnt">{inbox.length}</span><span className="rsk-foldlbl">{inboxOpen ? 'свернуть ▴' : 'показать ▾'}</span></span>
-              : <span style={{ color: '#64748b', fontSize: 13 }}>нет — придут, когда мастер нажмёт «Принял»</span>}
+              : <span style={{ color: '#64748b', fontSize: 13 }} title="придут, когда мастер нажмёт «Принял»">нет</span>}
           </button>
           {inboxOpen && inbox.map(c => { const open = inbox.length === 1 || cardOpen[c.id]; const nPos = c.colors.reduce((s: number, g: any) => s + g.rows.length, 0)
             return <div key={c.id} style={{ marginTop: 8 }}>
@@ -636,39 +651,29 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
         {/* 1. Клиент + цена за см */}
         <div className="rsk-card">
-          <div className="rsk-stitle">1. Клиент</div>
-          {!active && <div className="rsk-half" style={{ marginBottom: 8 }}>
-            <button type="button" className={'rsk-tog' + (!retail ? ' on' : '')} onClick={() => setRetail(false)}>Выбрать клиента</button>
-            <button type="button" className={'rsk-tog' + (retail ? ' on' : '')} onClick={() => { setRetail(true); setContactId('') }}>Розничный</button>
-          </div>}
+          <div className="rsk-shd"><span className="rsk-stitle" style={{ margin: 0 }}>1. Клиент</span>
+            {!active && <span className="rsk-seg2">
+              <button type="button" className={retail ? 'on' : ''} onClick={() => { setRetail(true); setContactId('') }}>Розничный</button>
+              <button type="button" className={!retail ? 'on' : ''} onClick={() => setRetail(false)}>Клиент</button>
+            </span>}</div>
           {!active && !retail && <div style={{ marginBottom: 8 }}><ContragentPicker contragents={cags} value={contactId} onPick={c => setContactId(c.id)} placeholder="— клиент Нипы —" /></div>}
           <input className="rsk-left" value={comment} onChange={e => setComment(e.target.value)} placeholder={retail && !active ? 'Имя розничного клиента, телефон (обязательно)' : 'Комментарий'} aria-label="Комментарий" />
-          <div className="rsk-stitle" style={{ marginTop: 12 }}>Цена за см</div>
-          <div className="rsk-ptrow">
-            <input type="number" value={perCm} min={0} onChange={e => setPerCm(e.target.value)} inputMode="numeric" style={{ maxWidth: 110 }} aria-label="Цена за см" />
-            {ptypes.map(k => <button key={k} type="button" className={'rsk-chip' + (perCmN === (prices as any)[k] ? ' on' : '')} onClick={() => setPerCm(String((prices as any)[k]))}>{PT_LABEL[k]} {(prices as any)[k]}{k === curPT && !active ? <small> клиент</small> : null}</button>)}
+          <div className="rsk-ptrow" style={{ marginTop: 8 }}>
+            <span className="rsk-plbl">₸/см</span>
+            <input type="number" value={perCm} min={0} onChange={e => setPerCm(e.target.value)} inputMode="numeric" style={{ maxWidth: 64, height: 40, flex: '0 0 64px' }} aria-label="Цена за см" />
+            {ptypes.map(k => <button key={k} type="button" className={'rsk-chip rsk-pchip' + (perCmN === (prices as any)[k] ? ' on' : '')} title={k === curPT && !active ? 'тип цены клиента' : undefined} onClick={() => setPerCm(String((prices as any)[k]))}>{PT_LABEL[k].slice(0, 4)} {(prices as any)[k]}{k === curPT && !active ? <small style={{ color: '#38bdf8' }}>●</small> : null}</button>)}
           </div>
         </div>
 
         {/* 2. Цвет и 3. Размер листа */}
         <div className="rsk-card">
           <div className="rsk-stitle">2. Цвет листа</div>
-          <div className="rsk-chips">{shownColors.map(([k, n]) => <button key={k} type="button" className={'rsk-chip' + (k === color ? ' on' : '')} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalTag k={k} name /> <small>{n} л.</small></button>)}
-            {otherColors.length > 0 && <button type="button" className="rsk-chip" style={{ color: '#94a3b8' }} onClick={() => setAllColors(v => !v)}>{allColors ? 'Скрыть ▴' : `Ещё цвета · ${otherColors.length} ▾`}</button>}
-            {S && !colors.length && <span className="rsk-note">на складе Нипы листов нет</span>}</div>
-          <div className="rsk-stitle" style={{ marginTop: 12 }}>3. Размер листа</div>
-          <div className="rsk-half">{(['2', '2.5'] as const).map(z => <button key={z} type="button" className={'rsk-tog' + (z === size ? ' on' : '')} onClick={() => { setSize(z); resetPlan() }}>{SZ[z]}{z === '2' ? ' · стандарт' : ''} <small style={{ color: '#64748b' }}>{stockOf(color, z)} л.</small></button>)}</div>
-        </div>
-
-        <div className="rsk-card">
-          <div className="rsk-stitle">Настройки</div>
-          <div className="rsk-settings5">
-            <div className="rsk-field"><label>Лист, см</label><input type="number" value={sheetLen} min={1} onChange={e => setSheetLen(e.target.value)} inputMode="decimal" /></div>
-            <div className="rsk-field"><label>Зазор, см</label><input type="number" value={gap} min={0} step={0.1} onChange={e => setGap(e.target.value)} inputMode="decimal" /></div>
-            <div className="rsk-field"><label>Допуск, мм</label><input type="number" value={tol} min={0} max={20} step={1} onChange={e => setTol(e.target.value)} inputMode="numeric" title="на столько можно изменить размер детали. Больше калькулятор не режет" /></div>
-            <div className="rsk-field"><label>Расширять, мм</label><input type="number" value={grow} min={0} max={50} step={1} onChange={e => setGrow(e.target.value)} inputMode="numeric" title="остаток меньше этого не режем, а раскидываем по деталям — лист уходит в ноль" /></div>
-            <div className="rsk-field"><label>Полезный, см</label><input type="text" value={useful} onChange={e => setUseful(e.target.value)} title="какие остатки нужны в дело. Несколько — через запятую: 8, 9, 11. Дробные — через точку: 8.5" /></div>
-          </div>
+          {!S ? <div className="rsk-note">⏳ Загружаю склад листов…</div> : <div className="rsk-rals">{shownColors.map(([k, n]) => { const r = ralOfSheetKey(k)
+              return <button key={k} type="button" className={'rsk-ral' + (k === color ? ' on' : '') + (n > 0 ? '' : ' zero')} title={`${r.name || k} · ${n} л.`} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalDot code={r.code} size={16} /><b>{r.label || k}</b></button> })}
+            {otherColors.length > 0 && <button type="button" className="rsk-ral more" onClick={() => setAllColors(v => !v)}>{allColors ? 'скрыть ▴' : `ещё ${otherColors.length} ▾`}</button>}</div>}
+          {S && !colors.length && <div className="rsk-note">на складе Нипы листов нет</div>}
+          <div className="rsk-shd" style={{ marginTop: 10, marginBottom: 0 }}><span className="rsk-stitle" style={{ margin: 0 }}>3. Лист</span>
+            <span className="rsk-seg2">{(['2', '2.5'] as const).map(z => <button key={z} type="button" className={z === size ? 'on' : ''} onClick={() => { setSize(z); resetPlan() }}>{SZ[z].replace(' м', '')} <small>{S ? stockOf(color, z) + ' л.' : '…'}</small></button>)}</span></div>
         </div>
 
         {warnMsg && <div ref={warnRef} className="rsk-warn">{warnMsg}</div>}
@@ -868,10 +873,27 @@ const CSS = `
 .rsk-body *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 .rsk-body{background:#0f172a;color:#f8fafc;padding:12px 8px 40px;display:flex;justify-content:center;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .rsk-app{width:100%;max-width:520px;min-width:320px;display:flex;flex-direction:column}
-.rsk-title{text-align:center;font-size:22px;font-weight:800;letter-spacing:1px;margin:10px 0 4px;color:#38bdf8}
-.rsk-subtitle{text-align:center;font-size:12px;color:#64748b;margin-bottom:14px}
-.rsk-card{background:#1e293b;padding:14px;border-radius:14px;box-shadow:0 4px 6px -1px rgba(0,0,0,.3);margin-bottom:12px}
-.rsk-stitle{font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px}
+.rsk-title{text-align:center;font-size:19px;font-weight:800;letter-spacing:1px;margin:4px 0 2px;color:#38bdf8}
+.rsk-subtitle{text-align:center;font-size:12px;color:#64748b;margin-bottom:10px}
+.rsk-card{background:#1e293b;padding:12px;border-radius:14px;box-shadow:0 4px 6px -1px rgba(0,0,0,.3);margin-bottom:10px}
+.rsk-stitle{font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.rsk-gear{position:absolute;right:0;top:0;width:38px;height:38px;border-radius:10px;border:1.5px solid #334155;background:#1e293b;color:#94a3b8;font-size:20px;cursor:pointer;font-family:inherit}
+.rsk-gear.on{border-color:#38bdf8;color:#38bdf8}
+.rsk-shd{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.rsk-seg2{display:inline-flex;background:#0f172a;border:1.5px solid #334155;border-radius:10px;padding:2px;gap:2px}
+.rsk-seg2 button{border:none;background:none;color:#94a3b8;font-family:inherit;font-weight:700;font-size:13px;padding:7px 10px;border-radius:8px;cursor:pointer;white-space:nowrap}
+.rsk-seg2 button.on{background:#0c4a6e;color:#fff}
+.rsk-seg2 small{font-weight:600;color:#64748b;font-size:11px}
+.rsk-seg2 button.on small{color:#bae6fd}
+.rsk-plbl{font-size:12px;font-weight:700;color:#64748b}
+.rsk-rals{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
+.rsk-ral{display:flex;align-items:center;justify-content:center;gap:6px;height:38px;border:1.5px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:9px;font-size:13.5px;cursor:pointer;font-family:inherit;padding:0 6px;white-space:nowrap;overflow:hidden}
+.rsk-ral.on{border-color:#38bdf8;background:#0c4a6e;color:#fff}
+.rsk-ral.zero{opacity:.38}
+.rsk-pchip{padding:7px 7px;font-size:12.5px;white-space:nowrap;flex:0 0 auto}
+.rsk-plbl{white-space:nowrap}
+.rsk-ptrow{flex-wrap:nowrap!important;gap:6px!important}
+.rsk-ral.more{color:#94a3b8;font-size:12px;font-weight:700}
 .rsk-settings{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
 .rsk-field{display:flex;flex-direction:column;gap:5px}
 .rsk-field label{font-size:11px;color:#94a3b8;font-weight:600;text-align:center}
@@ -880,15 +902,15 @@ const CSS = `
 .rsk-body input{width:100%;height:46px;border:2px solid #334155;border-radius:10px;background:#0f172a;color:#fff;text-align:center;font-size:17px;font-weight:600;outline:none;font-family:inherit}
 .rsk-body input:focus{border-color:#38bdf8}
 .rsk-body input::placeholder{color:#475569;font-weight:400}
-.rsk-grid-head{display:grid;grid-template-columns:26px 1fr 1fr 1.15fr 1.2fr 40px;gap:5px;padding:0 6px 6px;font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;text-align:center}
-.rsk-row-list{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
-.rsk-row{display:grid;grid-template-columns:26px 1fr 1fr 1.15fr 1.2fr 40px;gap:5px;align-items:center;background:#1e293b;padding:6px;border-radius:10px}
+.rsk-grid-head{display:grid;grid-template-columns:22px 1fr 1fr 1.15fr 1.2fr 32px;gap:5px;padding:0 5px 4px;font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;text-align:center}
+.rsk-row-list{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}
+.rsk-row{display:grid;grid-template-columns:22px 1fr 1fr 1.15fr 1.2fr 32px;gap:5px;align-items:center;background:#1e293b;padding:5px;border-radius:10px}
 .rsk-row-no{text-align:center;font-size:13px;color:#64748b;font-weight:bold}
-.rsk-row input{height:46px;font-size:16px}
+.rsk-row input{height:40px;font-size:16px}
 .rsk-row input.manual{border-color:#f59e0b}
-.rsk-sum{height:46px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#4ade80;font-size:15px;overflow:hidden;white-space:nowrap}
-.rsk-del{height:46px;border:none;background:#ef4444;color:#fff;border-radius:10px;font-size:20px;font-weight:bold;cursor:pointer}
-.rsk-btn{width:100%;height:50px;border:none;border-radius:12px;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;margin-bottom:10px;font-family:inherit}
+.rsk-sum{height:40px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#4ade80;font-size:15px;overflow:hidden;white-space:nowrap}
+.rsk-del{height:32px;width:32px;border:1.5px solid #7f1d1d;background:transparent;color:#f87171;border-radius:8px;font-size:18px;font-weight:bold;cursor:pointer;line-height:1}
+.rsk-btn{width:100%;height:46px;border:none;border-radius:12px;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;margin-bottom:10px;font-family:inherit}
 .rsk-btn:active{opacity:.8}
 .rsk-add{background:#0284c7;color:#fff}
 .rsk-clear{background:#475569;color:#f1f5f9}

@@ -71,10 +71,14 @@ export async function state(orgId: string) {
   const { sheetsForRaskroy } = await import('./material.service')
   const materialRepo = await import('../repositories/material.repo')
   const { listEmployees } = await import('./employee.service')
+  // карточки книги производителя грузим ОДИН раз — они нужны и «Заказам на раскрой», и «Заказам»
+  const all: any[] = await orderRepo.listByOrg(orgId)
   const [sheets, deferred, runs, costs, prices, types, inbox, cags, staff, orders] = await Promise.all([
     sheetsForRaskroy(orgId), repo.pendingDeferred(orgId), repo.runsSince(orgId, dayStart()),
-    repo.costs(orgId), repo.izdeliePrices(orgId), materialRepo.listSpecTypes(), inboxCards(orgId), refsRepo.listContragents(orgId),
-    listEmployees(orgId), ordersList(orgId),
+    repo.costs(orgId), repo.izdeliePrices(orgId), materialRepo.listSpecTypes(), inboxCards(orgId, all), refsRepo.listContragents(orgId),
+    listEmployees(orgId),
+    // «Заказы» — вспомогательный список: если он не собрался, склад листов и раскрой всё равно должны открыться
+    ordersList(orgId, all).catch(e => { console.error('raskroy ordersList', e); return [] as Awaited<ReturnType<typeof ordersList>> }),
   ])
   const seen = new Set<string>()
   const standards = (types as any[]).map(t => ({ name: String(t.name || '').trim(), cm: Number(t.widthCm) || 0 }))
@@ -90,10 +94,10 @@ export async function state(orgId: string) {
 }
 
 // Заказы на раскрой: карточки мастера своей книги, которые мастер ПРИНЯЛ (и ещё не выпустил), по цветам листа.
-async function inboxCards(orgId: string) {
+async function inboxCards(orgId: string, all?: any[]) {
   const { sheetKeyOf, sheetsForRaskroy } = await import('./material.service')
   const { specWidths, specWidthOf, madeHere } = await import('./producer.service')
-  const cards: any[] = (await orderRepo.listByOrg(orgId)).filter((o: any) => !o.isCancelled && !o.isDraft && !o.linkedDocId
+  const cards: any[] = (all || await orderRepo.listByOrg(orgId)).filter((o: any) => !o.isCancelled && !o.isDraft && !o.linkedDocId
     && o.kind === 'sale' && o.source !== 'cashier' && ['accepted', 'working'].includes(o.prodPhase))
   if (!cards.length) return []
   const [pos, types, ours, sheets, runs, stock, claims] = await Promise.all([
@@ -307,10 +311,10 @@ export async function processDeferred(orgId: string, i: DeferredIn, actor: Sessi
 type OrdRow = { posId: string; name: string; cm: number; qty: number; price: number; fromStock: number; unit: string }
 const cmKey = (cm: number) => Math.round(cm * 10)
 
-export async function ordersList(orgId: string) {
+export async function ordersList(orgId: string, all?: any[]) {
   const { sheetKeyOf, sheetsForRaskroy } = await import('./material.service')
   const { specWidths, specWidthOf, madeHere } = await import('./producer.service')
-  const open: any[] = (await orderRepo.listByOrg(orgId)).filter((o: any) => !o.isCancelled && !o.isDraft && !o.linkedDocId
+  const open: any[] = (all || await orderRepo.listByOrg(orgId)).filter((o: any) => !o.isCancelled && !o.isDraft && !o.linkedDocId
     && o.kind === 'sale' && o.source !== 'cashier' && !['ready', 'sent', 'sold'].includes(o.prodPhase || ''))
   if (!open.length) return []
   const ids = open.map(c => c.id)
