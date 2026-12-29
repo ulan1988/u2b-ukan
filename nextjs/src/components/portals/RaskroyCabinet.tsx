@@ -714,21 +714,24 @@ function SaleTicket({ t, no }: { t: any; no: string }) {
     <hr /><L a={<span className="big">ИТОГО</span>} b={<span className="big">{fmt(tot)} ₸</span>} /><L a="Оплата" b={(PAY[t.pay] || '').toUpperCase()} /><hr /><div className="c">Спасибо за покупку!</div>
   </div>
 }
-function ProdTicket({ t, no }: { t: any; no: string }) {
+// СЕБЕСТОИМОСТЬ В ЧЕКЕ — ТОЛЬКО У МАСТЕРА (слово владельца 29.12.2026: «в чеке производства себестоимость не надо
+// показывать, пусть будет у мастера в кабинете только»). Кабинет раскроя рисует чек без неё (cost=false);
+// цифры остаются в записи раскроя (plan.tkt.fin) — для кабинета мастера.
+function ProdTicket({ t, no, cost = false }: { t: any; no: string; cost?: boolean }) {
   const f = t.fin, tot = sum(t.lines.map((l: any) => l.q * l.price)), profit = tot - f.detail - f.scrap
   return <div className="rsk-tkt">
     <div className="c big">ПРОИЗВОДСТВО</div><div className="c">№ {no} · {t.date} {t.time}</div>{t.src && <div className="c">по заказу {t.src}</div>}<hr />
     <div>Клиент: <b>{t.who}</b></div>{t.cutter && <div>Раскройщик: <b>{t.cutter}</b></div>}<div>Цвет <b>{t.color}</b> · лист {SZ[t.size]}</div><hr />
     <div className="sec">РАСКРОЙ · листов {f.sheets}</div>{t.cut.map((c: string, i: number) => <div key={i} className="cut">{c}</div>)}
-    {t.stock?.length > 0 && <div className="cut">Из остатков склада: {t.stock.map((x: any) => `${String(x.cm).replace('.', ',')}×${x.q}`).join(' + ')} · себестоимость 0</div>}
-    <hr /><div className="sec">СЕБЕСТОИМОСТЬ · {fmt(f.cc)} ₸/см</div>
+    {t.stock?.length > 0 && <div className="cut">Из остатков склада: {t.stock.map((x: any) => `${String(x.cm).replace('.', ',')}×${x.q}`).join(' + ')}{cost ? ' · себестоимость 0' : ''}</div>}
+    {cost && <><hr /><div className="sec">СЕБЕСТОИМОСТЬ · {fmt(f.cc)} ₸/см</div>
     <L a={`Листы ${t.color} ${f.sheets} шт × ${fmt(f.sheetOne)}`} b={fmt(f.sheetCost)} />
     {f.stock > 0 && <L a={`В запас ${cmOf(f.stockMm)} см`} b={'−' + fmt(f.stock)} />}
     {f.kept > 0 && <L a={`В отложенные ${cmOf(f.keptMm)} см`} b={'−' + fmt(f.kept)} />}
     <L a="Себестоимость деталей" b={fmt(f.detail)} />
     <L a={`Списание ${cmOf(f.scrapMm)} см × ${fmt(f.cc)}`} b={fmt(f.scrap)} />
     <hr /><L a="Сумма чека" b={fmt(tot)} /><L a="− себестоимость" b={fmt(f.detail)} /><L a="− списание" b={fmt(f.scrap)} />
-    <L a={<span className="big">ИТОГ</span>} b={<span className="big">{fmt(profit)} ₸</span>} /><div className="c">прибыль {tot ? Math.round(profit / tot * 100) : 0}%</div>
+    <L a={<span className="big">ИТОГ</span>} b={<span className="big">{fmt(profit)} ₸</span>} /><div className="c">прибыль {tot ? Math.round(profit / tot * 100) : 0}%</div></>}
     {(t.made.length > 0 || t.keptW.length > 0) && <><hr /><div className="sec">В ПРОИЗВОДСТВЕННЫЙ ЗАПАС</div>
       {t.made.map((m: any, i: number) => <L key={i} a={`${m.name} ${t.color}${m.custom || /^изделие/i.test(m.name) ? ' ' + cmOf(m.w) + ' см' : ''}`} b={m.n + ' шт'} />)}
       {t.keptW.length > 0 && <L a="В отложенные" b={grp(t.keptW) + ' см'} />}</>}
