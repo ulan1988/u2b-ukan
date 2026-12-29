@@ -740,7 +740,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               <button className="rsk-btn" onClick={() => workRemnants(false)} style={{ background: '#059669', color: '#fff', fontSize: 14 }}>♻️ 2. ПО ОСТАТКАМ</button>
               <button className="rsk-btn" onClick={() => workRemnants(true)} style={{ background: '#0284c7', color: '#fff', fontSize: 14 }}>🔀 2.3 С ПЕРЕСТАНОВКОЙ</button>
             </div>
-            {!picking && plan.sheets.length > 0 && <button className="rsk-btn" onClick={() => { setAsk(false); setMarks({}); setPicking(true) }} style={{ background: '#b45309', color: '#fff', fontSize: 14 }}>📦 ОСТАТКИ СКЛАД</button>}
+            {!picking && plan.sheets.length > 0 && <button className="rsk-btn" onClick={() => { setAsk(false); setMarks({}); setPicking(true) }} style={{ background: '#b45309', color: '#fff', fontSize: 14 }}>📦 ОСТАТКИ СКЛАД (ОБРЕЗКИ)</button>}
             {stockList.length > 0 && <div className="rsk-stock"><span>📦 Из остатков склада: <b>{stockTxt}</b><small>лист не тратим, себестоимость 0 ₸</small></span><button type="button" className="rsk-small" onClick={dropPick}>Вернуть</button></div>}
             {picking && <div className="rsk-note" style={{ color: 'var(--warn)' }}>Нажмите детали, которые сделаете из старых остатков. Размер целиком — нажмите на него в списке.</div>}
             <div className="rsk-cutbody">
