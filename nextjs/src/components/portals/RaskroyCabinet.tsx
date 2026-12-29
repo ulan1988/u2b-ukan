@@ -139,7 +139,11 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const [toast, setToast] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
   const [allColors, setAllColors] = useState(false)
-  const [setOpen, setSetOpen] = useState(false)                                // ⚙ настройки калькулятора — по кнопке в углу
+  const [setOpen, setSetOpen] = useState(false)
+  // Тема (слово владельца 29.12.2026: «тёмный стиль есть — светлый тоже сделай»), выбор помнится на устройстве.
+  const [light, setLight] = useState(false)
+  useEffect(() => { try { setLight(localStorage.getItem('u2b_rsk_theme') === 'light') } catch {} }, [])
+  function toggleTheme() { setLight(v => { try { localStorage.setItem('u2b_rsk_theme', v ? 'dark' : 'light') } catch {}; return !v }) }                                // ⚙ настройки калькулятора — по кнопке в углу
   const [picking, setPicking] = useState(false)                                  // «Остатки склад»: отмечаем детали
   const [marks, setMarks] = useState<Record<string, boolean>>({})                // лист-размер-штука
   const [stage, setStage] = useState<'cut' | 'rem'>('cut')
@@ -460,20 +464,20 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   // Экран «Кто за раскроем?»: пока работник не выбран, раскрой не открывается — его имя уходит в раскрой и карточку.
   if (S && (pickWorker || (!worker && staff.length > 0))) {
     return (
-      <div className="rsk-body">
-        <style dangerouslySetInnerHTML={{ __html: CSS }} />
+      <div className={'rsk-body' + (light ? ' light' : '')}>
+        <style dangerouslySetInnerHTML={{ __html: CSS_ALL }} />
         <div className="rsk-app" style={{ maxWidth: 520 }}>
           <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
-          <div className="rsk-subtitle" style={{ fontSize: 17, color: '#e2e8f0', fontWeight: 800 }}>Кто за раскроем?</div>
-          {staff.length === 0 && <div className="rsk-card" style={{ textAlign: 'center', color: '#94a3b8' }}>Работники Нипы ещё не заведены — добавьте их в админке (Сотрудники).</div>}
+          <div className="rsk-subtitle" style={{ fontSize: 17, color: 'var(--tx2)', fontWeight: 800, textAlign: 'center' }}>Кто за раскроем?</div>
+          {staff.length === 0 && <div className="rsk-card" style={{ textAlign: 'center', color: 'var(--mut)' }}>Работники Нипы ещё не заведены — добавьте их в админке (Сотрудники).</div>}
           {staff.map((e: any) => {
             const on = worker?.id === e.id
             return (
               <button key={e.id} onClick={() => chooseWorker({ id: e.id, name: e.name })} className="rsk-btn"
-                style={{ height: 'auto', padding: '18px 16px', justifyContent: 'flex-start', fontSize: 19, background: on ? '#2563eb' : '#1e293b', color: '#fff', border: on ? 'none' : '1.5px solid #334155' }}>
+                style={{ height: 'auto', padding: '18px 16px', justifyContent: 'flex-start', fontSize: 19, background: on ? '#2563eb' : 'var(--card)', color: on ? '#fff' : 'var(--tx)', border: on ? 'none' : '1.5px solid var(--line)' }}>
                 <span style={{ fontSize: 22 }}>👤</span>
                 <span style={{ flex: 1, textAlign: 'left' }}>{e.name}</span>
-                {e.position && <span style={{ fontSize: 12.5, fontWeight: 600, color: on ? '#dbeafe' : '#94a3b8' }}>{e.position}</span>}
+                {e.position && <span style={{ fontSize: 12.5, fontWeight: 600, color: on ? '#dbeafe' : 'var(--mut)' }}>{e.position}</span>}
               </button>
             )
           })}
@@ -484,15 +488,16 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   }
 
   return (
-    <div className="rsk-body">
-      <style dangerouslySetInnerHTML={{ __html: CSS }} />
+    <div className={'rsk-body' + (light ? ' light' : '')}>
+      <style dangerouslySetInnerHTML={{ __html: CSS_ALL }} />
       <div className="rsk-app">
-        <div style={{ position: 'relative' }}>
-          <button type="button" className={'rsk-gear' + (setOpen ? ' on' : '')} onClick={() => setSetOpen(v => !v)} aria-label="Настройки раскроя" title="Настройки раскроя">⚙</button>
+        <div className="rsk-top">
           <div className="rsk-title">ПРИЁМКА · РАСКРОЙ</div>
+          <button type="button" className="rsk-gear" onClick={toggleTheme} aria-label={light ? 'Тёмная тема' : 'Светлая тема'} title={light ? 'Тёмная тема' : 'Светлая тема'}>{light ? '🌙' : '☀'}</button>
+          <button type="button" className={'rsk-gear' + (setOpen ? ' on' : '')} onClick={() => setSetOpen(v => !v)} aria-label="Настройки раскроя" title="Настройки раскроя">⚙</button>
         </div>
         <div className="rsk-subtitle">склад листов Нипы · {worker
-          ? <button onClick={() => setPickWorker(true)} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12 }}><b style={{ color: '#e2e8f0' }}>👤 {worker.name}</b> <span style={{ textDecoration: 'underline' }}>сменить</span></button>
+          ? <button onClick={() => setPickWorker(true)} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12 }}><b style={{ color: 'var(--tx2)' }}>👤 {worker.name}</b> <span style={{ textDecoration: 'underline' }}>сменить</span></button>
           : userName}</div>
         {setOpen && <div className="rsk-card">
           <div className="rsk-dhd" style={{ marginBottom: 8 }}><b>⚙ Настройки</b><button type="button" className="rsk-small" onClick={() => setSetOpen(false)}>Закрыть</button></div>
@@ -512,13 +517,13 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
         {/* «Заказы»: все открытые карточки мастера — правка позиций и пересчёт раскроя */}
         {ordOpen && <div className="rsk-card">
-          <div className="rsk-dhd"><b>Заказы мастера</b><span style={{ color: '#94a3b8', fontSize: 12.5 }}>ещё не выпущены</span></div>
+          <div className="rsk-dhd"><b>Заказы мастера</b><span style={{ color: 'var(--mut)', fontSize: 12.5 }}>ещё не выпущены</span></div>
           {!orders.length && <div className="rsk-note">Открытых заказов нет.</div>}
           {orders.map(c => { const open = ordCard === c.id, nPos = c.colors.reduce((a: number, g: any) => a + g.rows.length, 0) + c.other.length
             const flag = c.colors.some((g: any) => g.status === 'new' || g.status === 'over') ? 'есть изменения' : c.colors.some((g: any) => g.status === 'none' && g.fresh.length) ? 'не раскроен' : c.colors.length ? 'раскроен' : ''
             return <div key={c.id} style={{ marginTop: 8 }}>
               <button type="button" className="rsk-fold rsk-cardhd" onClick={() => { setOrdCard(open ? null : c.id); setRecutAsk(null) }}>
-                <span><b>{c.id}</b> · {c.from || '—'}<small style={{ display: 'block', color: '#94a3b8', fontSize: 12.5, fontWeight: 500 }}>{c.colors.map((g: any) => ralLabel(g.color)).join(' · ') || 'без раскроя'} · {nPos} поз. · {fmt(c.total)} ₸{flag ? ' · ' + flag : ''}</small></span>
+                <span><b>{c.id}</b> · {c.from || '—'}<small style={{ display: 'block', color: 'var(--mut)', fontSize: 12.5, fontWeight: 500 }}>{c.colors.map((g: any) => ralLabel(g.color)).join(' · ') || 'без раскроя'} · {nPos} поз. · {fmt(c.total)} ₸{flag ? ' · ' + flag : ''}</small></span>
                 <span className="rsk-foldlbl">{open ? '▴' : '▾'}</span>
               </button>
               {open && <div>
@@ -527,16 +532,16 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
                   return <div key={g.color} className="rsk-ogrp" style={{ display: 'block' }}>
                     <div className="rsk-ghd">
                       <span><RalTag k={g.color} /> · {g.rows.length} поз.</span>
-                      <span style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', color: g.status === 'done' ? '#4ade80' : g.status === 'none' ? '#94a3b8' : '#fbbf24' }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', color: g.status === 'done' ? 'var(--ok)' : g.status === 'none' ? 'var(--mut)' : 'var(--warn)' }}>
                         {g.status === 'done' ? 'раскроено ' + g.runs.map((r: any) => r.number).join(', ') : g.status === 'none' ? (g.fresh.length ? 'не раскроено' : '📦 всё из запаса') : g.status === 'new' ? 'новое: ' + g.newQty + ' шт' : 'раскроено больше на ' + g.over + ' шт'}</span>
                     </div>
                     {g.rows.map((p: any) => <div key={p.posId} className="rsk-prow">
-                      <span className="rsk-pname">{p.name}{p.fromStock > 0 ? <small style={{ color: '#4ade80' }}>📦 из запаса {p.fromStock}</small> : null}{g.fresh.find((x: any) => x.posId === p.posId) && g.status === 'new' ? <small style={{ color: '#fbbf24' }}>не раскроено {g.fresh.filter((x: any) => x.posId === p.posId).reduce((a: number, x: any) => a + x.qty, 0)} шт</small> : null}</span>
+                      <span className="rsk-pname">{p.name}{p.fromStock > 0 ? <small style={{ color: 'var(--ok)' }}>📦 из запаса {p.fromStock}</small> : null}{g.fresh.find((x: any) => x.posId === p.posId) && g.status === 'new' ? <small style={{ color: 'var(--warn)' }}>не раскроено {g.fresh.filter((x: any) => x.posId === p.posId).reduce((a: number, x: any) => a + x.qty, 0)} шт</small> : null}</span>
                       <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         <input className="rsk-qin" type="number" inputMode="numeric" min={1} value={qDraft[p.posId] ?? String(p.qty)} aria-label={'Количество ' + p.name}
                           onChange={e => setQDraft(d => ({ ...d, [p.posId]: e.target.value }))} onFocus={e => e.target.select()}
                           onBlur={() => saveQty(c, p)} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
-                        <span style={{ fontSize: 12, color: '#94a3b8' }}>шт</span>
+                        <span style={{ fontSize: 12, color: 'var(--mut)' }}>шт</span>
                         <button type="button" className="rsk-small" disabled={sending} onClick={() => delPos(c, p)} aria-label={'Убрать ' + p.name}>🗑</button>
                       </span>
                     </div>)}
@@ -559,7 +564,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
                       <input className="rsk-qin" type="number" inputMode="numeric" min={1} value={qDraft[p.posId] ?? String(p.qty)} aria-label={'Количество ' + p.name}
                         onChange={e => setQDraft(d => ({ ...d, [p.posId]: e.target.value }))} onFocus={e => e.target.select()}
                         onBlur={() => saveQty(c, p)} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
-                      <span style={{ fontSize: 12, color: '#94a3b8' }}>{p.unit}</span>
+                      <span style={{ fontSize: 12, color: 'var(--mut)' }}>{p.unit}</span>
                       <button type="button" className="rsk-small" disabled={sending} onClick={() => delPos(c, p)} aria-label={'Убрать ' + p.name}>🗑</button>
                     </span>
                   </div>)}
@@ -591,7 +596,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         <div className="rsk-card">
           <div className="rsk-dhd"><b>Отложенные остатки</b>{deferred.length
             ? <span className="rsk-dcnt">{deferred.length} · {cmOf(sum(deferred.map(d => d.cm * 10 * d.qty)))} см</span>
-            : <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700 }}>пусто — всё обработано</span>}</div>
+            : <span style={{ color: 'var(--ok)', fontSize: 13, fontWeight: 700 }}>пусто — всё обработано</span>}</div>
           {deferred.length > 0 && <div className="rsk-note">Обработайте до конца дня: в запас деталей или в продажу. Остаётся только отход.</div>}
           {deferred.map(d => { const open = defOpen === d.id, alloc = defAlloc[d.id] || [], r = { w: Math.round(d.cm * 10), cnt: d.qty, alloc }, free = rFree(r)
             return <div key={d.id}>
@@ -614,12 +619,12 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           <button type="button" className="rsk-dhd rsk-fold" onClick={() => toggleInbox()} disabled={!inbox.length}>
             <b>Заказы на раскрой</b>
             {inbox.length ? <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span className="rsk-dcnt">{inbox.length}</span><span className="rsk-foldlbl">{inboxOpen ? 'свернуть ▴' : 'показать ▾'}</span></span>
-              : <span style={{ color: '#64748b', fontSize: 13 }} title="придут, когда мастер нажмёт «Принял»">нет</span>}
+              : <span style={{ color: 'var(--mut2)', fontSize: 13 }} title="придут, когда мастер нажмёт «Принял»">нет</span>}
           </button>
           {inboxOpen && inbox.map(c => { const open = inbox.length === 1 || cardOpen[c.id]; const nPos = c.colors.reduce((s: number, g: any) => s + g.rows.length, 0)
             return <div key={c.id} style={{ marginTop: 8 }}>
             <button type="button" className="rsk-fold rsk-cardhd" onClick={() => setCardOpen(o => ({ ...o, [c.id]: !open }))}>
-              <span><b>{c.id}</b> · от {c.from || '—'}{!open && <small style={{ display: 'block', color: '#94a3b8', fontSize: 12.5, fontWeight: 500 }}>{c.colors.map((g: any) => ralLabel(g.color)).join(' · ')} · {nPos} поз.</small>}</span>
+              <span><b>{c.id}</b> · от {c.from || '—'}{!open && <small style={{ display: 'block', color: 'var(--mut)', fontSize: 12.5, fontWeight: 500 }}>{c.colors.map((g: any) => ralLabel(g.color)).join(' · ')} · {nPos} поз.</small>}</span>
               {inbox.length > 1 && <span className="rsk-foldlbl">{open ? '▴' : '▾'}</span>}
             </button>
             {open && c.colors.map((g: any) => { const toCut = g.rows.filter((p: any) => p.qty - p.fromStock > 0)
@@ -627,15 +632,15 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
               return <div key={g.color} className="rsk-ogrp" style={{ display: 'block' }}>
               <div className="rsk-ghd">
                 <span><RalTag k={g.color} /> · {g.rows.length} поз.</span>
-                {g.done ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>раскроено</span>
-                  : g.allStock ? <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>📦 всё из запаса</span>
+                {g.done ? <span style={{ color: 'var(--ok)', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>раскроено</span>
+                  : g.allStock ? <span style={{ color: 'var(--ok)', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>📦 всё из запаса</span>
                   : <button type="button" className="rsk-small" onClick={() => takeCard(c, { ...g, rows: toCut.map((p: any) => ({ ...p, qty: p.qty - p.fromStock })) })}>{active?.cardId === c.id && active.color === g.color ? 'В работе' : 'Взять в раскрой'}</button>}
               </div>
               {g.rows.map((p: any) => { const rest = p.qty - p.fromStock
                 return <div key={p.posId} className="rsk-prow">
                   <span className="rsk-pname">{p.name} — <b>{p.qty} шт</b>
-                    <small>{p.fromStock > 0 ? <span style={{ color: '#4ade80' }}>📦 из запаса {p.fromStock}{rest > 0 ? ` · резать ${rest}` : ''}</span>
-                      : p.inStock > 0 ? <span>в запасе {p.inStock}</span> : <span style={{ color: '#64748b' }}>в запасе нет</span>}</small></span>
+                    <small>{p.fromStock > 0 ? <span style={{ color: 'var(--ok)' }}>📦 из запаса {p.fromStock}{rest > 0 ? ` · резать ${rest}` : ''}</span>
+                      : p.inStock > 0 ? <span>в запасе {p.inStock}</span> : <span style={{ color: 'var(--mut2)' }}>в запасе нет</span>}</small></span>
                   {!g.done && (p.fromStock > 0
                     ? <button type="button" className="rsk-small" onClick={() => stockGo(c.id, [p.posId], false)}>↩ резать</button>
                     : p.inStock > 0 && <button type="button" className="rsk-small rsk-stockbtn" onClick={() => stockGo(c.id, [p.posId], true)}>📦 из запаса</button>)}
@@ -724,7 +729,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
             </div>
             {!picking && plan.sheets.length > 0 && <button className="rsk-btn" onClick={() => { setAsk(false); setMarks({}); setPicking(true) }} style={{ background: '#b45309', color: '#fff', fontSize: 14 }}>📦 ОСТАТКИ СКЛАД</button>}
             {stockList.length > 0 && <div className="rsk-stock"><span>📦 Из остатков склада: <b>{stockTxt}</b><small>лист не тратим, себестоимость 0 ₸</small></span><button type="button" className="rsk-small" onClick={dropPick}>Вернуть</button></div>}
-            {picking && <div className="rsk-note" style={{ color: '#fbbf24' }}>Нажмите детали, которые сделаете из старых остатков. Размер целиком — нажмите на него в списке.</div>}
+            {picking && <div className="rsk-note" style={{ color: 'var(--warn)' }}>Нажмите детали, которые сделаете из старых остатков. Размер целиком — нажмите на него в списке.</div>}
             <div className="rsk-cutbody">
               <div className="rsk-legend">{plan.items.map((it, i) => it.q > 0 && <span key={i} className={'rsk-leg' + (picking ? ' pick' : '')} onClick={picking ? () => markSize(i) : undefined}><span className="dot" style={{ background: it.color }} />{it.w} см × {it.q} шт</span>)}</div>
               {!view.length && <div className="rsk-note" style={{ margin: 0 }}>Листы не нужны — весь заказ из остатков склада.</div>}
@@ -750,14 +755,14 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
                         {t > 0 && <div className={t >= MIN_KEEP ? 'rsk-seg rsk-keep' : 'rsk-waste'} style={{ width: `${t / SL * 100}%` }}>{t / SL > 0.05 ? cmOf(t) : ''}</div>}
                       </div>
                       {plan.adjust && sh.kind === 'dirty' && s.useful.length > 0 && sh.pcs > 0 && (
-                        <div style={{ fontSize: 11, color: '#fca5a5', marginTop: 2 }}>
+                        <div style={{ fontSize: 11, color: 'var(--bad)', marginTop: 2 }}>
                           {U ? <>чтобы остаток стал <b>{cmOf(U)} см</b> — снять <b>{Math.ceil((U - sh.rem) / sh.pcs)} мм</b> с каждой из {sh.pcs} дет., а допуск {s.tol} мм</>
                              : <>остаток меньше самого мелкого полезного размера ({cmOf(s.useful[0])} см) — в дело не идёт</>}
                         </div>)}
                       {sh.D !== 0 && (
-                        <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+                        <div style={{ fontSize: 11, color: 'var(--mut)', marginTop: 2 }}>
                           {sh.D < 0 ? 'расширить ' : 'заузить '}
-                          {Object.entries(changed).map(([k, v], j) => { const [w0, len] = k.split('|').map(Number); return <span key={k}>{j ? ' · ' : ''}<b style={{ color: sh.D < 0 ? '#5eead4' : '#fcd34d' }}>{v} шт</b>: {cmOf(w0)} → <b>{cmOf(len)}</b></span> })}
+                          {Object.entries(changed).map(([k, v], j) => { const [w0, len] = k.split('|').map(Number); return <span key={k}>{j ? ' · ' : ''}<b style={{ color: sh.D < 0 ? 'var(--teal)' : 'var(--warn)' }}>{v} шт</b>: {cmOf(w0)} → <b>{cmOf(len)}</b></span> })}
                           {same ? ` · остальные ${same} шт по размеру` : ''}
                         </div>)}
                     </div>
@@ -773,11 +778,11 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
 
             {/* 5. Остатки листа — сделать изделие или отложить */}
             {stage === 'rem' && rl.length > 0 && <div ref={remRef} className="rsk-card" style={{ marginTop: 12 }}>
-              <div className="rsk-stitle" style={{ color: '#fbbf24' }}>5. Остатки листа — сделать изделие или отложить</div>
+              <div className="rsk-stitle" style={{ color: 'var(--warn)' }}>5. Остатки листа — сделать изделие или отложить</div>
               <div className="rsk-note">Лист должен быть обработан. Из каждого остатка делаем изделие — стандарт или свой размер — либо кладём в «Отложенные» и обрабатываем сегодня же. Что не поместилось — в списание.</div>
               {rl.map((r, i) => { const free = rFree(r), done = rDone(r)
                 return <div key={i} className={'rsk-rcard' + (done ? ' ok' : '')}>
-                  <div className="rsk-shlbl" style={{ marginBottom: 6 }}><span><b style={{ color: '#f8fafc', fontSize: 15 }}>{r.cnt > 1 ? 'Листы ' + rng(r.ks) : 'Лист ' + (r.ks[0] + 1)} · остаток {cmOf(r.w)} см{r.cnt > 1 ? ' × ' + r.cnt : ''}</b></span>
+                  <div className="rsk-shlbl" style={{ marginBottom: 6 }}><span><b style={{ color: 'var(--tx)', fontSize: 15 }}>{r.cnt > 1 ? 'Листы ' + rng(r.ks) : 'Лист ' + (r.ks[0] + 1)} · остаток {cmOf(r.w)} см{r.cnt > 1 ? ' × ' + r.cnt : ''}</b></span>
                     {r.keep ? <span className="ob zero">в отложенные</span> : !done ? <span className="ob">не обработан</span> : free <= 0 ? <span className="ob zero">в ноль</span> : r.keepRest && free >= MIN_KEEP ? <span className="ob zero">ост. {cmOf(free)} → в отложенные</span> : <span className="ob">{cmOf(free)} см → списание</span>}</div>
                   {!r.keep && <RemEditor r={r} std={std} onWarn={warn} onChange={alloc => setRem(i, { alloc, keep: false })} />}
                   <div className="rsk-half" style={{ marginTop: 6 }}>
@@ -871,13 +876,16 @@ function ProdTicket({ t, no, cost = false }: { t: any; no: string; cost?: boolea
 // Стили — из калькулятора, с приставкой rsk-, чтобы не задеть остальные экраны.
 const CSS = `
 .rsk-body *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+.rsk-body{--mut:#94a3b8;--mut2:#64748b;--tx:#f8fafc;--tx2:#e2e8f0;--ok:#4ade80;--warn:#fbbf24;--bad:#fca5a5;--teal:#5eead4;--card:#1e293b;--line:#334155}
 .rsk-body{background:#0f172a;color:#f8fafc;padding:12px 8px 40px;display:flex;justify-content:center;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .rsk-app{width:100%;max-width:520px;min-width:320px;display:flex;flex-direction:column}
 .rsk-title{text-align:center;font-size:19px;font-weight:800;letter-spacing:1px;margin:4px 0 2px;color:#38bdf8}
-.rsk-subtitle{text-align:center;font-size:12px;color:#64748b;margin-bottom:10px}
+.rsk-subtitle{text-align:left;font-size:12px;color:#64748b;margin-bottom:10px}
 .rsk-card{background:#1e293b;padding:12px;border-radius:14px;box-shadow:0 4px 6px -1px rgba(0,0,0,.3);margin-bottom:10px}
 .rsk-stitle{font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
-.rsk-gear{position:absolute;right:0;top:0;width:38px;height:38px;border-radius:10px;border:1.5px solid #334155;background:#1e293b;color:#94a3b8;font-size:20px;cursor:pointer;font-family:inherit}
+.rsk-top{display:flex;align-items:center;gap:6px;margin-bottom:2px}
+.rsk-top .rsk-title{flex:1;text-align:left;margin:0}
+.rsk-gear{flex:0 0 38px;width:38px;height:38px;border-radius:10px;border:1.5px solid #334155;background:#1e293b;color:#94a3b8;font-size:20px;cursor:pointer;font-family:inherit}
 .rsk-gear.on{border-color:#38bdf8;color:#38bdf8}
 .rsk-shd{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
 .rsk-seg2{display:inline-flex;background:#0f172a;border:1.5px solid #334155;border-radius:10px;padding:2px;gap:2px}
@@ -1036,3 +1044,26 @@ const CSS = `
   .rsk-tkts[data-print="1"] .rsk-tkt{width:72mm;border-radius:0;page-break-after:always;padding:0 2mm}
 }
 `
+
+// ── СВЕТЛАЯ ТЕМА: та же таблица стилей, цвета по таблице соответствия. Чеки (белая бумага), полосы раскроя,
+//    фиолетовая плашка итогов и янтарный счётчик не меняются — они одинаковы в обеих темах. ──
+const LIGHT: Record<string, string> = {
+  '#0f172a': '#f1f5f9', '#1e293b': '#ffffff', '#334155': '#cbd5e1', '#475569': '#e2e8f0', '#94a3b8': '#64748b', '#64748b': '#7c8aa0',
+  '#e2e8f0': '#1e293b', '#cbd5e1': '#334155', '#f8fafc': '#0f172a', '#f1f5f9': '#0f172a', '#38bdf8': '#0284c7', '#0c4a6e': '#e0f2fe',
+  '#4ade80': '#16a34a', '#f87171': '#dc2626', '#bbf7d0': '#166534', '#064e3b': '#dcfce7', '#14532d': '#dcfce7', '#7f1d1d': '#fecaca',
+  '#fecaca': '#991b1b', '#1e3a8a': '#dbeafe', '#dbeafe': '#1e3a8a', '#bae6fd': '#0369a1', '#1f2937': '#e5e7eb', '#111827': '#f3f4f6',
+  '#fbbf24': '#b45309', '#fca5a5': '#dc2626', '#5eead4': '#0d9488',
+}
+const KEEP = /^\.rsk-(check|tkt|seg[{.]|tcard|tgrid|dcnt|keep|del2|ocut|add|cut|order)\b|^@media|^\s|^}/
+const DARK_BG = /background:(#0c4a6e|#334155|#1e293b|#0f172a|#475569)/
+function lightCss(css: string) {
+  return css.split('\n').filter(l => l.startsWith('.rsk-') && !KEEP.test(l) && /#[0-9a-f]{6}/i.test(l)).map(l => {
+    const i = l.indexOf('{'); if (i < 0) return ''
+    const sel = l.slice(0, i).split(',').map(x => x.trim().startsWith('.rsk-body') ? x.trim().replace('.rsk-body', '.rsk-body.light') : '.rsk-body.light ' + x.trim()).join(',')
+    let decl = l.slice(i).replace(/#[0-9a-f]{6}/gi, m => LIGHT[m.toLowerCase()] || m)
+    // белый текст на тёмной подложке, которая в светлой теме стала светлой, — делаем тёмным
+    if (DARK_BG.test(l)) decl = decl.replace(/(^|[;{])color:#fff\b/g, (_m, p) => p + 'color:' + (/#0c4a6e/.test(l) ? '#075985' : '#0f172a'))
+    return sel + decl
+  }).filter(Boolean).join('\n')
+}
+const CSS_ALL = CSS + '\n' + lightCss(CSS) + '\n.rsk-body.light input::placeholder{color:#94a3b8}\n.rsk-body.light .rsk-card{box-shadow:0 1px 3px rgba(15,23,42,.12)}'
