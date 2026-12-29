@@ -1,7 +1,7 @@
 // Кабинет «Приёмка / Раскрой»: журнал раскроев и отложенные остатки. Только Drizzle.
 import { db, sqlClient } from '../lib/db'
 import { raskroyRuns, raskroyDeferred, prodSettings } from '../db/schema'
-import { and, eq, desc, isNull, gte, sql } from 'drizzle-orm'
+import { and, eq, desc, isNull, gte, sql, inArray } from 'drizzle-orm'
 
 export const insertRun = (v: typeof raskroyRuns.$inferInsert) => db.insert(raskroyRuns).values(v).returning()
 export const getRun = (id: string) => db.select().from(raskroyRuns).where(eq(raskroyRuns.id, id)).limit(1)
@@ -10,6 +10,10 @@ export const updateRun = (id: string, patch: Partial<typeof raskroyRuns.$inferIn
 // Действующие (не отменённые) раскрои карточки мастера.
 export const runsOfCard = (cardId: string) =>
   db.select().from(raskroyRuns).where(and(eq(raskroyRuns.cardId, cardId), isNull(raskroyRuns.undoneAt)))
+// Действующие раскрои сразу по набору карточек (экран «Заказы»).
+export const runsOfCards = (cardIds: string[]) => cardIds.length
+  ? db.select().from(raskroyRuns).where(and(inArray(raskroyRuns.cardId, cardIds), isNull(raskroyRuns.undoneAt))).orderBy(raskroyRuns.createdAt)
+  : Promise.resolve([] as (typeof raskroyRuns.$inferSelect)[])
 // Раскрои с начала дня (журнал «Принято сегодня»); since — начало дня по Астане в UTC.
 export const runsSince = (orgId: string, since: Date) =>
   db.select().from(raskroyRuns).where(and(eq(raskroyRuns.orgId, orgId), gte(raskroyRuns.createdAt, since))).orderBy(desc(raskroyRuns.createdAt))

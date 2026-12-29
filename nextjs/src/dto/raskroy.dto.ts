@@ -49,3 +49,18 @@ export const raskroyDeferredSchema = z.object({
   payment: z.enum(['kaspi', 'cash', 'none']).optional().default('none'),
   workerId: z.string().uuid().optional(),
 })
+
+// «Заказы» кабинета раскроя (слово владельца 29.12.2026): правка открытой карточки мастера и пересчёт раскроя.
+// qty — новое количество позиции; del — убрать позицию; add — дописать изделие (см) или стандартную деталь;
+// recut — отменить прежний раскрой этого цвета (листы обратно), чтобы раскроить весь заказ заново.
+export const raskroyOrderSchema = z.object({
+  cardId: z.string().min(1),
+  op: z.enum(['qty', 'del', 'add', 'recut']),
+  posId: z.string().optional(),
+  qty: z.coerce.number().int().positive().optional(),
+  color: z.string().optional(),                     // ключ листа на складе — для add и recut
+  name: z.string().optional().default('Изделие'),   // add: «Изделие» (свой см) или стандарт («J - профиль»)
+  cm: z.coerce.number().positive().optional(),
+  pricePerCm: z.coerce.number().min(0).optional(), // add: если в карточке нет изделия, откуда взять цену за см
+  workerId: z.string().uuid().optional(),
+})

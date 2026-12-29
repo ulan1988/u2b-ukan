@@ -13,7 +13,7 @@ import { itemName } from '../lib/itemName'
 import { ralOfSheetKey } from '../lib/ral'
 // цвет в имени изделия — по нашей палитре («7024М»), а не служебный ключ склада («7024 матовый»)
 const nameColor = (key: string) => ralOfSheetKey(key).label || key
-import type { raskroyLaunchSchema, raskroyDeferredSchema } from '../dto/raskroy.dto'
+import type { raskroyLaunchSchema, raskroyDeferredSchema, raskroyOrderSchema } from '../dto/raskroy.dto'
 
 type Launch = z.infer<typeof raskroyLaunchSchema>
 type DeferredIn = z.infer<typeof raskroyDeferredSchema>
@@ -43,8 +43,12 @@ async function retailContact(orgId: string): Promise<string | null> {
   return list.find(c => c.orgId === orgId && /розничн/i.test(c.name || ''))?.id || null
 }
 
-// Последняя отметка раскроя на карточке: 'raskroy' — лист списан раскроем, 'raskroyUndo' — раскрой отменён.
+// Лист под карточку уже снял раскрой: есть действующий раскрой этой карточки, иначе — последняя отметка в журнале
+// ('raskroy' — списан, 'raskroyUndo' — отменён; так помечены и карточки из отложенных остатков, у них своего раскроя нет).
+// Действующий раскрой проверяем первым: у карточки с двумя цветами отмена одного пишет 'raskroyUndo' последней,
+// а лист второго цвета по-прежнему снят раскроем.
 export async function cutByRaskroy(cardId: string): Promise<boolean> {
+  if ((await repo.runsOfCard(cardId)).length) return true
   const hist: any[] = await orderRepo.historyByCard(cardId)
   const marks = hist.filter(h => h.action === 'raskroy' || h.action === 'raskroyUndo')
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
@@ -67,17 +71,17 @@ export async function state(orgId: string) {
   const { sheetsForRaskroy } = await import('./material.service')
   const materialRepo = await import('../repositories/material.repo')
   const { listEmployees } = await import('./employee.service')
-  const [sheets, deferred, runs, costs, prices, types, inbox, cags, staff] = await Promise.all([
+  const [sheets, deferred, runs, costs, prices, types, inbox, cags, staff, orders] = await Promise.all([
     sheetsForRaskroy(orgId), repo.pendingDeferred(orgId), repo.runsSince(orgId, dayStart()),
     repo.costs(orgId), repo.izdeliePrices(orgId), materialRepo.listSpecTypes(), inboxCards(orgId), refsRepo.listContragents(orgId),
-    listEmployees(orgId),
+    listEmployees(orgId), ordersList(orgId),
   ])
   const seen = new Set<string>()
   const standards = (types as any[]).map(t => ({ name: String(t.name || '').trim(), cm: Number(t.widthCm) || 0 }))
     .filter(t => t.name && t.cm > 0 && !seen.has(t.name.toLowerCase()) && seen.add(t.name.toLowerCase()))
     .sort((a, b) => b.cm - a.cm)
   return {
-    orgId, sheets, costs, prices, inbox, standards,
+    orgId, sheets, costs, prices, inbox, standards, orders,
     staff: (staff as any[]).map(e => ({ id: e.id, name: e.name, position: e.position || '' })),
     contragents: (cags as any[]).filter(c => !c.orgRefId).map(c => ({ id: c.id, name: c.name, priceType: c.priceType || 'retail', own: c.orgId === orgId })),
     deferred: deferred.map((d: any) => ({ id: d.id, color: d.color, size: d.size, cm: Number(d.widthCm), qty: d.qty, at: d.createdAt, runId: d.runId })),
@@ -239,7 +243,8 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
 
 // ── ОТМЕНА РАСКРОЯ: листы обратно, карточка мастеру удаляется (если её завёл раскрой и мастер ещё не выпустил),
 //    выпуск из остатков сторнируется, отложенное снимается. Не отменяем, если что-то уже ушло дальше. ──
-export async function undo(orgId: string, runId: string, actor: Session) {
+// keepCard — пересчёт заказа из «Заказов»: карточка остаётся (её правят), даже если её завёл этот раскрой.
+export async function undo(orgId: string, runId: string, actor: Session, opts?: { keepCard?: boolean }) {
   const [r]: any[] = await repo.getRun(runId)
   if (!r || r.orgId !== orgId) return { ok: false as const, error: 'Раскрой не найден' }
   if (r.undoneAt) return { ok: false as const, error: `${r.number} уже отменён` }
@@ -256,8 +261,8 @@ export async function undo(orgId: string, runId: string, actor: Session) {
   await mat.returnTaken(orgId, r.taken || [])
   const who = actor.name || 'Раскрой'
   if (r.cardId) {
-    if (r.plan?.createdCard) { const { deleteOrder } = await import('./order.service'); await deleteOrder(r.cardId, actor) }
-    else await orderRepo.insertHistory({ cardId: r.cardId, action: 'raskroyUndo', userName: who, detail: `↩ Раскрой ${r.number} отменён — листы вернулись на склад` })
+    if (r.plan?.createdCard && !opts?.keepCard) { const { deleteOrder } = await import('./order.service'); await deleteOrder(r.cardId, actor) }
+    else await orderRepo.insertHistory({ cardId: r.cardId, action: 'raskroyUndo', userName: who, detail: `↩ Раскрой ${r.number} отменён${opts?.keepCard ? ' для пересчёта заказа' : ''} — листы вернулись на склад` })
   }
   if (Number(r.sheets)) await mat.logSheetMove(orgId, r.color, Number(r.sheets), `${who} · отмена ${r.number}`)
   await repo.updateRun(runId, { undoneAt: new Date() })
@@ -292,4 +297,121 @@ export async function processDeferred(orgId: string, i: DeferredIn, actor: Sessi
     await repo.reopenDeferred(i.id)
     return { ok: false as const, error: e?.message || 'Не удалось' }
   }
+}
+
+// ── «ЗАКАЗЫ» (слово владельца 29.12.2026: «тут не хватает кнопки „Заказы“ — добавить позицию, пересчитать карточку
+//    заказа; или пересчитаем весь заказ, или раскроим только добавленную позицию»; «в том числе заказы, которые мастер
+//    завёл сам»). Все открытые карточки книги производителя, которые мастер ещё не выпустил и по которым нет накладной.
+//    По каждому цвету листа сверяем заказ с действующими раскроями: что заказано сверх раскроенного — «новое»
+//    (режем отдельным раскроем на ту же карточку), раскроено больше заказа — только «пересчитать весь заказ». ──
+type OrdRow = { posId: string; name: string; cm: number; qty: number; price: number; fromStock: number; unit: string }
+const cmKey = (cm: number) => Math.round(cm * 10)
+
+export async function ordersList(orgId: string) {
+  const { sheetKeyOf, sheetsForRaskroy } = await import('./material.service')
+  const { specWidths, specWidthOf, madeHere } = await import('./producer.service')
+  const open: any[] = (await orderRepo.listByOrg(orgId)).filter((o: any) => !o.isCancelled && !o.isDraft && !o.linkedDocId
+    && o.kind === 'sale' && o.source !== 'cashier' && !['ready', 'sent', 'sold'].includes(o.prodPhase || ''))
+  if (!open.length) return []
+  const ids = open.map(c => c.id)
+  const [hist, pos, runs, types, ours, sheets, prices, cags] = await Promise.all([
+    orderRepo.historyByCards(ids), orderRepo.positionsByCards(ids), repo.runsOfCards(ids), specWidths(), madeHere(),
+    sheetsForRaskroy(orgId), repo.izdeliePrices(orgId), refsRepo.listContragents(orgId),
+  ])
+  const produced = new Set((hist as any[]).filter(h => h.action === 'produce').map(h => h.cardId))
+  const decors = Array.from(new Set(sheets.map(s => s.key).filter(k => !/\d{4}/.test(k))))
+  return open.filter(c => !produced.has(c.id)).map(c => {
+    const groups = new Map<string, OrdRow[]>(), other: OrdRow[] = []
+    let total = 0, izdPrice = 0
+    for (const p of (pos as any[]).filter(x => x.cardId === c.id)) {
+      const name = (p.name1c || p.oral || '').trim(), qty = Number(p.qty) || 0, price = Number(p.price) || 0
+      const izd = /^изделие/i.test(name), own = Number(p.widthCm) || 0
+      const cm = own > 0 ? own : specWidthOf(types, name)
+      total += izd ? qty * own * price : qty * price
+      if (izd && price > 0 && !izdPrice) izdPrice = price
+      const row: OrdRow = { posId: p.id, name, cm, qty, price, fromStock: Number(p.stockQty) || 0, unit: p.unit || 'шт' }
+      const color = cm > 0 && ours(p.productId, name) ? sheetKeyOf(name, decors) : ''
+      if (!color) { other.push(row); continue }
+      groups.set(color, [...(groups.get(color) || []), row])
+    }
+    const cRuns = (runs as any[]).filter(r => r.cardId === c.id)
+    const colors = Array.from(groups.entries()).map(([color, rows]) => {
+      const gRuns = cRuns.filter(r => r.color === color)
+      const cut = new Map<number, number>()
+      for (const r of gRuns) for (const x of r.plan?.rows || []) cut.set(cmKey(Number(x.cm)), (cut.get(cmKey(Number(x.cm))) || 0) + (Number(x.qty) || 0))
+      const left = new Map(cut), fresh: OrdRow[] = []
+      for (const r of rows) {
+        const need = Math.max(0, r.qty - r.fromStock), k = cmKey(r.cm), have = left.get(k) || 0, use = Math.min(need, have)
+        left.set(k, have - use)
+        if (need - use > 0) fresh.push({ ...r, qty: need - use })
+      }
+      const over = Array.from(left.values()).reduce((a, n) => a + Math.max(0, n), 0)
+      const newQty = fresh.reduce((a, r) => a + r.qty, 0)
+      const status = !gRuns.length ? 'none' : newQty ? 'new' : over ? 'over' : 'done'
+      return { color, rows, fresh, newQty, over, status, runs: gRuns.map(r => ({ id: r.id, number: r.number, sheets: r.sheets })) }
+    })
+    const ct: any = (cags as any[]).find(x => x.id === c.contactId)
+    const perCm = izdPrice || (prices as any)[ct?.priceType || 'retail'] || prices.retail
+    return { id: c.id, from: c.fromName || ct?.name || '', comment: c.comment || '', at: c.createdAt, phase: c.prodPhase || '',
+      perCm, total: Math.round(total), colors, other }
+  })
+}
+
+async function openCard(orgId: string, cardId: string) {
+  const [o]: any[] = await orderRepo.getOrder(cardId)
+  if (!o || o.orgId !== orgId || o.isCancelled) return { error: 'Карточка не найдена в книге производителя' }
+  if (o.linkedDocId) return { error: `${cardId}: по карточке уже есть накладная — правьте у мастера (сначала «Отменить продажу»)` }
+  const { alreadyProduced } = await import('./producer.service')
+  if (await alreadyProduced(cardId)) return { error: `${cardId}: мастер уже выпустил заказ — сначала верните его у мастера` }
+  return { card: o }
+}
+
+type OrderIn = z.infer<typeof raskroyOrderSchema>
+export async function editOrder(orgId: string, i: OrderIn, actor: Session) {
+  const chk = await openCard(orgId, i.cardId)
+  if ('error' in chk) return { ok: false as const, error: chk.error }
+  const os = await import('./order.service')
+  const pos: any[] = await orderRepo.positionsByCard(i.cardId)
+  const p = i.posId ? pos.find(x => x.id === i.posId) : null
+  if ((i.op === 'qty' || i.op === 'del') && !p) return { ok: false as const, error: 'Позиция не найдена' }
+
+  if (i.op === 'qty') {
+    if (!i.qty) return { ok: false as const, error: 'Впишите количество' }
+    const res: any = await os.updatePositionDetail(i.cardId, p.id, { qty: i.qty }, actor)
+    if (res?.ok === false) return res
+    if (Number(p.stockQty) > i.qty) await repo.setStockQty(p.id, i.qty)   // из запаса не больше, чем заказано
+    return { ok: true as const }
+  }
+  if (i.op === 'del') {
+    const res: any = await os.deletePosition(i.cardId, p.id, actor)
+    return res?.ok === false ? res : { ok: true as const }
+  }
+  if (i.op === 'add') {
+    if (!i.color || !i.cm || !i.qty) return { ok: false as const, error: 'Выберите цвет, размер и количество' }
+    const list = await ordersList(orgId)
+    const card = list.find(c => c.id === i.cardId)
+    const perCm = card?.perCm || i.pricePerCm || 0
+    const izd = /^изделие/i.test(i.name || 'Изделие')
+    const nm = izd ? itemName({ name: 'Изделие', color: nameColor(i.color), cm: i.cm }) : itemName({ name: i.name!, color: nameColor(i.color) })
+    const res: any = await os.addPosition(i.cardId, { name1c: nm, oral: nm, qty: i.qty, unit: 'шт',
+      price: izd ? perCm : Math.round(i.cm * perCm * 100) / 100, widthCm: izd ? i.cm : undefined }, actor)
+    return res?.ok === false ? res : { ok: true as const, name: nm }
+  }
+  // recut: отменяем все действующие раскрои этого цвета по карточке (листы обратно), карточку не трогаем
+  if (!i.color) return { ok: false as const, error: 'Не выбран цвет' }
+  const runs = (await repo.runsOfCard(i.cardId) as any[]).filter(r => r.color === i.color)
+  if (!runs.length) return { ok: false as const, error: 'Этот цвет ещё не раскроен — просто возьмите заказ в раскрой' }
+  for (const r of runs) {
+    const defs: any[] = await repo.deferredOfRun(r.id)
+    if (defs.some(x => x.doneAt)) return { ok: false as const, error: `Отложенный остаток раскроя ${r.number} уже обработан — весь заказ не пересчитать. Раскроите только новое.` }
+  }
+  const undone: string[] = []
+  for (const r of runs) {
+    const res: any = await undo(orgId, r.id, actor, { keepCard: true })
+    if (res?.ok === false) return { ok: false as const, error: `${res.error}${undone.length ? ` (уже отменены: ${undone.join(', ')})` : ''}` }
+    undone.push(r.number)
+  }
+  const card = (await ordersList(orgId)).find(c => c.id === i.cardId)
+  const g = card?.colors.find(x => x.color === i.color)
+  return { ok: true as const, undone, card, rows: g?.fresh || [] }
 }

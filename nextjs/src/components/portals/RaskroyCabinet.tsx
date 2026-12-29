@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ContragentPicker from '@/components/ContragentPicker'
 import { RalDot, ralOfSheetKey } from '@/lib/ral'
-import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred, raskroyStock } from '@/lib/api/raskroy'
+import { raskroyState, raskroyLaunch, raskroyUndo, raskroyDeferred, raskroyStock, raskroyOrder } from '@/lib/api/raskroy'
 import {
   SEG_COLORS, fmt, cmOf, settingsOf, solveGroup, mixSheets, sheetViews, withoutPieces,
   type CutItem, type CutPattern, type CutSettings,
@@ -159,6 +159,12 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const [defAlloc, setDefAlloc] = useState<Record<string, Alloc[]>>({})
   const [defName, setDefName] = useState<Record<string, string>>({})
   const [tktOpen, setTktOpen] = useState<string | null>(null)
+  // «Заказы» (слово владельца 29.12.2026): открытые карточки мастера — правка и пересчёт раскроя.
+  const [ordOpen, setOrdOpen] = useState(false)
+  const [ordCard, setOrdCard] = useState<string | null>(null)
+  const [qDraft, setQDraft] = useState<Record<string, string>>({})
+  const [addF, setAddF] = useState<{ cardId: string; color: string; name: string; cm: string; qty: string } | null>(null)
+  const [recutAsk, setRecutAsk] = useState<string | null>(null)
   const [undoAsk, setUndoAsk] = useState<string | null>(null)
   const focusAfter = useRef<string | null>(null)
   const warnRef = useRef<HTMLDivElement>(null)
@@ -397,6 +403,46 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
     finally { busy.current = false; setSending(false) }
   }
 
+  // ── «Заказы»: правка карточки мастера и пересчёт ──
+  async function ordGo(body: any, okMsg?: string) {
+    if (busy.current) return null; busy.current = true; setSending(true)
+    try {
+      const res = await raskroyOrder({ ...body, workerId: worker?.id })
+      if (!res.ok) { warn(res.error || 'Не удалось'); return null }
+      warn(''); if (okMsg) flash(okMsg)
+      if (active?.cardId === body.cardId) { setActive(null); clearAll() }
+      await load(); return res.data
+    } finally { busy.current = false; setSending(false) }
+  }
+  function saveQty(c: any, p: any) {
+    const v = qDraft[p.posId]; if (v == null) return
+    const n = parseInt(v); setQDraft(d => { const x = { ...d }; delete x[p.posId]; return x })
+    if (!(n > 0) || n === p.qty) return
+    ordGo({ cardId: c.id, op: 'qty', posId: p.posId, qty: n }, `✏️ ${p.name}: ${p.qty} → ${n} шт`)
+  }
+  function delPos(c: any, p: any) {
+    if (!window.confirm(`Убрать из заказа ${c.id}: «${p.name}» — ${p.qty} шт?`)) return
+    ordGo({ cardId: c.id, op: 'del', posId: p.posId }, `🗑 Убрано: ${p.name}`)
+  }
+  async function addPos() {
+    const a = addF; if (!a) return
+    const cm = Number(a.cm), qty = parseInt(a.qty)
+    if (!a.color) { warn('Выберите цвет новой позиции.'); return }
+    if (!(cm > 0)) { warn('Впишите размер в см.'); return }
+    if (!(qty > 0)) { warn('Впишите количество.'); return }
+    const d = await ordGo({ cardId: a.cardId, op: 'add', color: a.color, name: a.name, cm, qty, pricePerCm: perCmN }, '➕ Добавлено в заказ')
+    if (d) setAddF({ ...a, cm: a.name === 'Изделие' ? '' : a.cm, qty: '' })
+  }
+  function cutOrder(c: any, g: any) { setOrdOpen(false); takeCard({ id: c.id, from: c.from || c.id }, { color: g.color, rows: g.fresh }) }
+  async function recut(c: any, g: any) {
+    if (Date.now() - armAt.current < 500) return
+    const d: any = await ordGo({ cardId: c.id, op: 'recut', color: g.color })
+    setRecutAsk(null)
+    if (!d) return
+    flash(`♻ Раскрой ${(d.undone || []).join(', ')} отменён — листы на складе, заказ ${c.id} режем заново`)
+    if (d.rows?.length) { setOrdOpen(false); takeCard({ id: c.id, from: d.card?.from || c.from || c.id }, { color: g.color, rows: d.rows }) }
+  }
+
   function printTicket(id: string) {
     document.querySelectorAll('.rsk-tkts').forEach(el => el.removeAttribute('data-print'))
     document.querySelector(`.rsk-tkts[data-id="${id}"]`)?.setAttribute('data-print', '1')
@@ -408,6 +454,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const inbox: any[] = S?.inbox || []
   const runs: any[] = S?.runs || []
   const staff: any[] = S?.staff || []
+  const orders: any[] = S?.orders || []
 
   // Экран «Кто за раскроем?»: пока работник не выбран, раскрой не открывается — его имя уходит в раскрой и карточку.
   if (S && (pickWorker || (!worker && staff.length > 0))) {
@@ -445,7 +492,85 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
           : userName}<br /><span style={{ fontSize: 11, color: '#475569' }}>Enter или пробел — переход к следующему полю</span></div>
         {loadErr && <div className="rsk-warn">{loadErr} <button className="rsk-small" onClick={load}>↻ Повторить</button></div>}
         {!S && !loadErr && <div className="rsk-note" style={{ textAlign: 'center', marginBottom: 12 }}>⏳ Загружаю склад листов…</div>}
+        {S && <button type="button" className={'rsk-btn rsk-ordbtn' + (ordOpen ? ' on' : '')} onClick={() => setOrdOpen(v => !v)}>📋 Заказы{orders.length ? <span className="rsk-dcnt">{orders.length}</span> : null}<span className="rsk-foldlbl">{ordOpen ? 'закрыть ▴' : 'открыть ▾'}</span></button>}
         {toast && <div className="rsk-ok">{toast}</div>}
+
+        {/* «Заказы»: все открытые карточки мастера — правка позиций и пересчёт раскроя */}
+        {ordOpen && <div className="rsk-card">
+          <div className="rsk-dhd"><b>Заказы мастера</b><span style={{ color: '#94a3b8', fontSize: 12.5 }}>ещё не выпущены</span></div>
+          {!orders.length && <div className="rsk-note">Открытых заказов нет.</div>}
+          {orders.map(c => { const open = ordCard === c.id, nPos = c.colors.reduce((a: number, g: any) => a + g.rows.length, 0) + c.other.length
+            const flag = c.colors.some((g: any) => g.status === 'new' || g.status === 'over') ? 'есть изменения' : c.colors.some((g: any) => g.status === 'none' && g.fresh.length) ? 'не раскроен' : c.colors.length ? 'раскроен' : ''
+            return <div key={c.id} style={{ marginTop: 8 }}>
+              <button type="button" className="rsk-fold rsk-cardhd" onClick={() => { setOrdCard(open ? null : c.id); setRecutAsk(null) }}>
+                <span><b>{c.id}</b> · {c.from || '—'}<small style={{ display: 'block', color: '#94a3b8', fontSize: 12.5, fontWeight: 500 }}>{c.colors.map((g: any) => ralLabel(g.color)).join(' · ') || 'без раскроя'} · {nPos} поз. · {fmt(c.total)} ₸{flag ? ' · ' + flag : ''}</small></span>
+                <span className="rsk-foldlbl">{open ? '▴' : '▾'}</span>
+              </button>
+              {open && <div>
+                {c.comment && <div className="rsk-note" style={{ marginTop: 6 }}>{c.comment}</div>}
+                {c.colors.map((g: any) => { const rk = c.id + '|' + g.color, sheets = g.runs.reduce((a: number, r: any) => a + (Number(r.sheets) || 0), 0)
+                  return <div key={g.color} className="rsk-ogrp" style={{ display: 'block' }}>
+                    <div className="rsk-ghd">
+                      <span><RalTag k={g.color} /> · {g.rows.length} поз.</span>
+                      <span style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', color: g.status === 'done' ? '#4ade80' : g.status === 'none' ? '#94a3b8' : '#fbbf24' }}>
+                        {g.status === 'done' ? 'раскроено ' + g.runs.map((r: any) => r.number).join(', ') : g.status === 'none' ? (g.fresh.length ? 'не раскроено' : '📦 всё из запаса') : g.status === 'new' ? 'новое: ' + g.newQty + ' шт' : 'раскроено больше на ' + g.over + ' шт'}</span>
+                    </div>
+                    {g.rows.map((p: any) => <div key={p.posId} className="rsk-prow">
+                      <span className="rsk-pname">{p.name}{p.fromStock > 0 ? <small style={{ color: '#4ade80' }}>📦 из запаса {p.fromStock}</small> : null}{g.fresh.find((x: any) => x.posId === p.posId) && g.status === 'new' ? <small style={{ color: '#fbbf24' }}>не раскроено {g.fresh.filter((x: any) => x.posId === p.posId).reduce((a: number, x: any) => a + x.qty, 0)} шт</small> : null}</span>
+                      <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input className="rsk-qin" type="number" inputMode="numeric" min={1} value={qDraft[p.posId] ?? String(p.qty)} aria-label={'Количество ' + p.name}
+                          onChange={e => setQDraft(d => ({ ...d, [p.posId]: e.target.value }))} onFocus={e => e.target.select()}
+                          onBlur={() => saveQty(c, p)} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+                        <span style={{ fontSize: 12, color: '#94a3b8' }}>шт</span>
+                        <button type="button" className="rsk-small" disabled={sending} onClick={() => delPos(c, p)} aria-label={'Убрать ' + p.name}>🗑</button>
+                      </span>
+                    </div>)}
+                    {g.status === 'none' && g.fresh.length > 0 && <button type="button" className="rsk-btn rsk-ocut" disabled={sending} onClick={() => cutOrder(c, g)}>✂ Взять в раскрой · {g.fresh.reduce((a: number, r: any) => a + r.qty, 0)} шт</button>}
+                    {g.status === 'new' && <><button type="button" className="rsk-btn rsk-ocut" disabled={sending} onClick={() => cutOrder(c, g)}>✂ Раскроить только новое · {g.newQty} шт</button>
+                      <div className="rsk-note" style={{ margin: '4px 0 0' }}>Прежний раскрой остаётся. Новое режем отдельным раскроем на этот же заказ.</div></>}
+                    {g.status !== 'none' && (recutAsk === rk
+                      ? <div className="rsk-confirm" style={{ marginTop: 8 }}>
+                          <div style={{ fontWeight: 800, marginBottom: 6 }}>Пересчитать весь заказ {ralLabel(g.color)}?</div>
+                          <div className="rsk-note" style={{ margin: 0 }}>Раскрой {g.runs.map((r: any) => r.number).join(', ')} отменится: {sheets} лист. вернутся на склад, изделия из его остатков снимутся с запаса, отложенное уберётся. Потом весь заказ этого цвета встанет в раскрой заново.</div>
+                          <div className="rsk-half" style={{ marginTop: 8 }}><button className="rsk-btn rsk-clear" onClick={() => setRecutAsk(null)}>✕ Нет</button><button className="rsk-btn rsk-del2" disabled={sending} onClick={() => recut(c, g)}>✓ Да, пересчитать</button></div>
+                        </div>
+                      : <button type="button" className="rsk-small" style={{ width: '100%', marginTop: 8 }} onClick={() => { setRecutAsk(rk); armAt.current = Date.now() }}>♻ Пересчитать весь заказ</button>)}
+                  </div> })}
+                {c.other.length > 0 && <div className="rsk-ogrp" style={{ display: 'block' }}>
+                  <div className="rsk-ghd"><span>Без раскроя (товар со склада)</span></div>
+                  {c.other.map((p: any) => <div key={p.posId} className="rsk-prow">
+                    <span className="rsk-pname">{p.name}</span>
+                    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input className="rsk-qin" type="number" inputMode="numeric" min={1} value={qDraft[p.posId] ?? String(p.qty)} aria-label={'Количество ' + p.name}
+                        onChange={e => setQDraft(d => ({ ...d, [p.posId]: e.target.value }))} onFocus={e => e.target.select()}
+                        onBlur={() => saveQty(c, p)} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+                      <span style={{ fontSize: 12, color: '#94a3b8' }}>{p.unit}</span>
+                      <button type="button" className="rsk-small" disabled={sending} onClick={() => delPos(c, p)} aria-label={'Убрать ' + p.name}>🗑</button>
+                    </span>
+                  </div>)}
+                </div>}
+                {addF?.cardId === c.id
+                  ? <div className="rsk-rcard" style={{ marginTop: 8 }}>
+                      <div className="rsk-stitle">Новая позиция · {fmt(c.perCm)} ₸/см</div>
+                      <div className="rsk-chips">{Array.from(new Set([...c.colors.map((g: any) => g.color), ...colors.map(x => x[0])])).slice(0, 12).map((k: string) =>
+                        <button key={k} type="button" className={'rsk-chip' + (addF.color === k ? ' on' : '')} onClick={() => setAddF({ ...addF, color: k })}><RalTag k={k} /></button>)}</div>
+                      <div className="rsk-chips">
+                        <button type="button" className={'rsk-chip' + (addF.name === 'Изделие' ? ' on' : '')} onClick={() => setAddF({ ...addF, name: 'Изделие', cm: '' })}>Изделие · свой см</button>
+                        {std.map(t => <button key={t.name} type="button" className={'rsk-chip' + (addF.name === t.name ? ' on' : '')} onClick={() => setAddF({ ...addF, name: t.name, cm: String(t.w / 10) })}>{t.name} <small>{cmOf(t.w)}</small></button>)}
+                      </div>
+                      <div className="rsk-half" style={{ marginTop: 8 }}>
+                        <input id="rsk-add-cm" type="number" step={0.1} inputMode="decimal" placeholder="см" value={addF.cm} disabled={addF.name !== 'Изделие'} onChange={e => setAddF({ ...addF, cm: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') document.getElementById('rsk-add-qty')?.focus() }} aria-label="Размер, см" />
+                        <input id="rsk-add-qty" type="number" inputMode="numeric" placeholder="шт" value={addF.qty} onChange={e => setAddF({ ...addF, qty: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') addPos() }} aria-label="Количество" />
+                      </div>
+                      <div className="rsk-half" style={{ marginTop: 8 }}>
+                        <button className="rsk-btn rsk-clear" onClick={() => setAddF(null)}>Закрыть</button>
+                        <button className="rsk-btn rsk-ocut" disabled={sending} onClick={addPos}>＋ Добавить</button>
+                      </div>
+                    </div>
+                  : <button type="button" className="rsk-small" style={{ width: '100%', marginTop: 8 }} onClick={() => { setAddF({ cardId: c.id, color: c.colors[0]?.color || color, name: 'Изделие', cm: '', qty: '' }); setTimeout(() => document.getElementById('rsk-add-cm')?.focus(), 50) }}>＋ Добавить позицию</button>}
+              </div>}
+            </div> })}
+        </div>}
 
         {/* Отложенные остатки — обработать до конца дня */}
         <div className="rsk-card">
@@ -828,6 +953,10 @@ const CSS = `
 .rsk-ditem small,.rsk-ogrp small{display:block;color:#64748b;font-size:11px;margin-top:2px}
 .rsk-ogrp{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#0f172a;border-radius:10px;padding:8px 10px;margin-top:6px}
 .rsk-ghd{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.rsk-ordbtn{width:100%;margin:0 0 12px;background:#1e293b;color:#e2e8f0;border:1.5px solid #334155;display:flex;gap:10px;justify-content:center;align-items:center}
+.rsk-ordbtn.on{border-color:#38bdf8;background:#0c4a6e}
+.rsk-body input.rsk-qin{width:64px;height:38px;font-size:15px}
+.rsk-ocut{width:100%;margin-top:8px;background:#0284c7;color:#fff}
 .rsk-prow{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid #1e293b;padding:6px 0 2px;margin-top:6px;font-size:13.5px}
 .rsk-pname{overflow-wrap:anywhere}
 .rsk-pname small{display:block;font-size:12px;color:#94a3b8;margin-top:1px}
