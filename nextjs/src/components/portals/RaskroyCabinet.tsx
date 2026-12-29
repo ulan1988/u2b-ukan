@@ -687,7 +687,7 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
         <div className="rsk-card">
           <div className="rsk-stitle">2. Цвет листа</div>
           {!S ? <div className="rsk-note">⏳ Загружаю склад листов…</div> : <div className="rsk-rals">{shownColors.map(([k, n]) => { const r = ralOfSheetKey(k)
-              return <button key={k} type="button" className={'rsk-ral' + (k === color ? ' on' : '') + (n > 0 ? '' : ' zero')} title={`${r.name || k} · ${n} л.`} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalDot code={r.code} size={16} /><b>{r.label || k}</b></button> })}
+              return <button key={k} type="button" className={'rsk-ral' + (k === color ? ' on' : '') + (n > 0 ? '' : ' zero')} title={`${r.name || k} · ${n} л.`} onClick={() => { if (active && k !== active.color) return; setColor(k); resetPlan() }}><RalDot code={r.code} size={16} /><b>{r.label || k}</b><i className="cnt">{stockOf(k, size)}</i></button> })}
             {otherColors.length > 0 && <button type="button" className="rsk-ral more" onClick={() => setAllColors(v => !v)}>{allColors ? 'скрыть ▴' : `ещё ${otherColors.length} ▾`}</button>}</div>}
           {S && !colors.length && <div className="rsk-note">на складе Нипы листов нет</div>}
           <div className="rsk-shd" style={{ marginTop: 10, marginBottom: 0 }}><span className="rsk-stitle" style={{ margin: 0 }}>3. Лист</span>
@@ -911,6 +911,9 @@ const CSS = `
 .rsk-ral{display:flex;align-items:center;justify-content:center;gap:6px;height:38px;border:1.5px solid #334155;background:#0f172a;color:#e2e8f0;border-radius:9px;font-size:13.5px;cursor:pointer;font-family:inherit;padding:0 6px;white-space:nowrap;overflow:hidden}
 .rsk-ral.on{border-color:#38bdf8;background:#0c4a6e;color:#fff}
 .rsk-ral.zero{opacity:.38}
+.rsk-ral{position:relative}
+.rsk-ral i.cnt{position:absolute;top:1px;right:4px;font-size:11px;line-height:1.1;font-style:normal;font-weight:800;color:#94a3b8}
+.rsk-ral.on i.cnt{color:#bae6fd}
 .rsk-pchip{padding:7px 7px;font-size:12.5px;white-space:nowrap;flex:0 0 auto}
 .rsk-plbl{white-space:nowrap}
 .rsk-ptrow{flex-wrap:nowrap!important;gap:6px!important}
