@@ -206,7 +206,8 @@ export default function RaskroyCabinet({ userName }: { userName: string }) {
   const cags: any[] = S?.contragents || []
   const contact = cags.find(c => c.id === contactId)
   const prices = { retail: Number(S?.prices?.retail) || 70, opt: Number(S?.prices?.opt) || 60, spec: Number(S?.prices?.spec) || 0 }
-  const ptypes = (['retail', 'opt', 'spec'] as const).filter(k => k !== 'spec' || prices.spec > 0)
+  // Кнопки типа цены (слово владельца 30.12.2026: «спец 55 убери, только оставь эти») — только «Розн»; цену клиента по его типу программа ставит сама, руками — в поле ₸/см
+  const ptypes = (['retail'] as const)
   const curPT = retail ? 'retail' : (contact?.priceType || 'retail')
   useEffect(() => { if (!active) setPerCm(String((prices as any)[curPT] || prices.retail)) }, [curPT, S])   // eslint-disable-line react-hooks/exhaustive-deps
   const costCm = (z: string) => z === '2.5' ? Number(S?.costs?.per25) || 0 : Number(S?.costs?.per2) || 0
