@@ -6,7 +6,8 @@ const item = z.object({
   cm: z.coerce.number().positive(),                 // ширина детали, см
   qty: z.coerce.number().int().positive(),
 })
-const row = z.object({ cm: z.coerce.number().positive(), qty: z.coerce.number().int().positive(), price: z.coerce.number().min(0).optional() })
+// name — комплектующее («J - профиль», «Нар. угол (пр)»; см из «Типов изделий»), пусто — изделие «Изделие {цвет} {см} см»
+const row = z.object({ cm: z.coerce.number().positive(), qty: z.coerce.number().int().positive(), price: z.coerce.number().min(0).optional(), name: z.string().max(80).optional() })
 
 // Запуск раскроя: лист списывается, заказ уходит мастеру, изделия из остатков — в запас, отложенное — в список.
 export const raskroyLaunchSchema = z.object({

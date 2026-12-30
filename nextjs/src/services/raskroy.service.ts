@@ -166,8 +166,14 @@ export async function fromStock(orgId: string, i: { cardId: string; posIds: stri
 
 // Позиции карточки мастера: «Изделие {цвет} {см} см», цена за см.
 // price строки — цена за 1 см (вписанная руками цена штуки уже пересчитана экраном), иначе общая цена за см.
-const izdPositions = (color: string, rows: { cm: number; qty: number; price?: number }[], perCm: number) =>
-  rows.map(r => { const n = itemName({ name: 'Изделие', color: nameColor(color), cm: r.cm }); return { name1c: n, oral: n, qty: r.qty, unit: 'шт', price: r.price != null ? r.price : perCm, widthCm: r.cm, payment: '' } })
+// Строка-комплектующее (name, 30.12.2026) — «J - профиль 7024», цена за штуку (см × ₸/см), без ширины в строке.
+const isPart = (name?: string) => !!name && !/^изделие/i.test(name.trim())
+const izdPositions = (color: string, rows: { cm: number; qty: number; price?: number; name?: string }[], perCm: number) =>
+  rows.map(r => {
+    const perCmRow = r.price != null ? r.price : perCm
+    if (isPart(r.name)) { const n = itemName({ name: r.name!, color: nameColor(color) }); return { name1c: n, oral: n, qty: r.qty, unit: 'шт', price: Math.round(perCmRow * r.cm * 100) / 100, widthCm: undefined, payment: '' } }
+    const n = itemName({ name: 'Изделие', color: nameColor(color), cm: r.cm }); return { name1c: n, oral: n, qty: r.qty, unit: 'шт', price: perCmRow, widthCm: r.cm, payment: '' }
+  })
 const itemPositions = (color: string, items: { name: string; cm: number; qty: number }[], perCm: number) =>
   items.map(it => {
     const izd = /^изделие/i.test(it.name)
@@ -205,7 +211,8 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
   }
   // «Остатки склад»: имя позиции — как в карточке мастера; больше, чем заказано, из остатков не сделать.
   const izdName = (cm: number) => itemName({ name: 'Изделие', color: nameColor(i.color), cm })
-  const fromStock = i.fromStock.map(f => ({ name: i.cardId && f.name ? f.name : izdName(f.cm), cm: f.cm, qty: f.qty }))
+  const posName = (name: string | undefined, cm: number) => isPart(name) ? itemName({ name: name!, color: nameColor(i.color) }) : izdName(cm)
+  const fromStock = i.fromStock.map(f => ({ name: i.cardId && f.name ? f.name : posName(f.name, f.cm), cm: f.cm, qty: f.qty }))
   const stockQty = fromStock.reduce((a, f) => a + f.qty, 0)
   const byCm = (list: { cm: number; qty: number }[], cm: number) => list.filter(x => Math.abs(x.cm - cm) < 0.01).reduce((a, x) => a + x.qty, 0)
   const over = fromStock.find(f => byCm(fromStock, f.cm) > byCm(i.rows, f.cm))
@@ -229,7 +236,7 @@ export async function launch(orgId: string, i: Launch, actor: Session) {
 
   let prodDocId: string | null = null, prodNumber = ''
   const stockItems = [
-    ...(toWh ? i.rows.map(r => ({ name: 'Изделие', color: nameColor(i.color), cm: r.cm, qty: r.qty })) : []),
+    ...(toWh ? i.rows.map(r => isPart(r.name) ? { name: r.name!, color: nameColor(i.color), cm: undefined, qty: r.qty } : { name: 'Изделие', color: nameColor(i.color), cm: r.cm, qty: r.qty }) : []),
     ...i.toStock.map(t => ({ name: t.name, color: nameColor(i.color), cm: /^изделие/i.test(t.name) ? t.cm : undefined, qty: t.qty })),
   ]
   if (stockItems.length) {
